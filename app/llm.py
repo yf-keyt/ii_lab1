@@ -46,12 +46,16 @@ class LLMClient:
                     "model": self.settings.llm_model,
                     "messages": messages,
                     "temperature": temperature,
-                    "max_completion_tokens": self.settings.llm_max_output_tokens,
+                    "max_tokens": self.settings.llm_max_output_tokens,
                     "stream": False,
                     **(
-                        {"reasoning_effort": self.settings.llm_reasoning_effort}
-                        if self.settings.llm_reasoning_effort
-                        else {}
+                        {"reasoning": {"enabled": False}}
+                        if self.settings.llm_reasoning_effort == "none"
+                        else (
+                            {"reasoning_effort": self.settings.llm_reasoning_effort}
+                            if self.settings.llm_reasoning_effort
+                            else {}
+                        )
                     ),
                 },
                 timeout=aiohttp.ClientTimeout(total=self.settings.llm_timeout),

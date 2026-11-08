@@ -10,7 +10,8 @@ from aiogram.types import Chat, Message, Update, User
 from app.config import ConfigError, Settings
 from app.context import InputTooLong, Turn, build_context, estimate_tokens
 from app.dialogue import Dialogue
-from app.handlers.assistant import ERRORS, create_router, split_answer
+from app.formatting import split_answer
+from app.handlers.assistant import ERRORS, create_router
 from app.llm import Completion, LLMError
 from app.prompts import PROMPTS
 from app.storage import BusyError, Preferences
@@ -22,17 +23,25 @@ class MemorySession:
     def __init__(self):
         self.mode = "study"
         self.temperature = 0.3
+        self.translation_language = None
         self.turns = []
 
     async def preferences(self):
-        return Preferences(self.mode, self.temperature)
+        return Preferences(self.mode, self.temperature, self.translation_language)
 
     async def history(self):
         return self.turns[:]
 
-    async def set_mode(self, mode):
+    async def set_mode(self, mode, language=None):
         self.mode = mode
+        if language:
+            self.translation_language = language
         await self.reset()
+
+    async def set_translation_language(self, language):
+        if language != self.translation_language:
+            self.translation_language = language
+            await self.reset()
 
     async def reset(self):
         self.turns.clear()
@@ -83,11 +92,12 @@ async def harness():
                 ),
             ),
         )
-        return [
-            call.args[1].text
+        send.methods = [
+            call.args[1]
             for call in bot.session.call_args_list
             if isinstance(call.args[1], SendMessage)
         ]
+        return [method.text for method in send.methods]
 
     yield send, repository, client, settings
     await bot.session.close()
@@ -122,7 +132,7 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
         f"Режим: /study\nМодель: {settings.llm_model}\ntemperature: 0.7"
     ]
     calls = client.complete.await_count
-    assert await send("/translate") == ["Режим: /translate. История очищена."]
+    assert (await send("/translate"))[0] == "Режим: /translate. История очищена."
     assert repository.users[41].turns == []
     assert repository.users[41].mode == "translate"
     assert client.complete.await_count == calls
@@ -131,7 +141,7 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
     assert client.complete.call_args.args[1] == 0.7
     assert await send("/reset") == ["История очищена. Режим и temperature сохранены."]
     assert repository.users[41].turns == []
-    assert await repository.users[41].preferences() == Preferences("translate", 0.7)
+    assert await repository.users[41].preferences() == Preferences("translate", 0.7, "английский")
     assert repository.users[42].turns == [Turn("Другая история", "Ответ")]
 
 
@@ -177,6 +187,25 @@ async def test_private_only_commands_unknown_and_busy(harness):
     repository.busy = True
     assert await send("/reset") == ["Предыдущий запрос ещё обрабатывается. Повторите позже."]
     client.complete.assert_not_awaited()
+
+
+async def test_markdown_delivered_as_entities_and_original_saved(harness):
+    send, repository, client, _ = harness
+    source = "### Заголовок\n\n**Важно**: `obj.__field`"
+    client.complete.return_value = Completion(source, {}, "stop")
+    assert await send("Вопрос") == ["Заголовок\n\nВажно: obj.__field"]
+    assert [entity.type for entity in send.methods[0].entities] == ["bold", "bold", "code"]
+    assert send.methods[0].parse_mode is None
+    assert repository.users[41].turns == [Turn("Вопрос", source)]
+
+
+async def test_translation_is_not_reinterpreted_as_markdown(harness):
+    send, _, client, _ = harness
+    await send("/translate en")
+    source = "**literal** <b>text</b>\n# title"
+    client.complete.return_value = Completion(source, {}, "stop")
+    assert await send("Переведи") == [source]
+    assert send.methods[0].entities == []
 
 
 async def test_review_and_truncated_response(harness):

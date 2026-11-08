@@ -42,6 +42,19 @@ async def endpoint(unused_tcp_port):
     await runner.cleanup()
 
 
+@pytest.mark.parametrize("effort", ["", "low"])
+async def test_optional_reasoning_parameter(endpoint, effort):
+    state, client = endpoint
+    client.settings = replace(client.settings, llm_reasoning_effort=effort)
+    await client.complete([], 0.3)
+    payload = state["requests"][0][1]
+    assert "reasoning" not in payload
+    if effort:
+        assert payload["reasoning_effort"] == effort
+    else:
+        assert "reasoning_effort" not in payload
+
+
 async def test_exact_http_payload_and_usage(endpoint):
     state, client = endpoint
     messages = [{"role": "system", "content": "prompt"}, {"role": "user", "content": "text"}]
@@ -52,11 +65,11 @@ async def test_exact_http_payload_and_usage(endpoint):
         (
             "Bearer fake-key",
             {
-                "model": "openai/gpt-oss-20b",
+                "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "messages": messages,
                 "temperature": 0.0,
-                "max_completion_tokens": 2048,
-                "reasoning_effort": "low",
+                "max_tokens": 2048,
+                "reasoning": {"enabled": False},
                 "stream": False,
             },
         )

@@ -26,9 +26,9 @@ class Settings:
     log_level: str = "INFO"
     health_port: int = 8080
     llm_api_key: str = field(default="", repr=False)
-    llm_base_url: str = "https://api.groq.com/openai/v1"
-    llm_model: str = "openai/gpt-oss-20b"
-    llm_reasoning_effort: str = "low"
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    llm_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    llm_reasoning_effort: str = "none"
     llm_timeout: int = 45
     llm_max_output_tokens: int = 2048
     history_max_messages: int = 20
@@ -99,8 +99,8 @@ class Settings:
             raise ConfigError("LOG_LEVEL: используйте DEBUG, INFO, WARNING, ERROR или CRITICAL.")
         api_key = value("LLM_API_KEY")
         if require_llm and not api_key:
-            raise ConfigError("LLM_API_KEY: укажите ключ Groq в локальном .env.")
-        base_url = value("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+            raise ConfigError("LLM_API_KEY: укажите ключ LLM-провайдера в локальном .env.")
+        base_url = value("LLM_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
         try:
             parsed = urlsplit(base_url)
             if (
@@ -116,10 +116,10 @@ class Settings:
                 raise ValueError
         except ValueError:
             raise ConfigError("LLM_BASE_URL: нужен HTTPS URL без реквизитов и query.") from None
-        model = value("LLM_MODEL", "openai/gpt-oss-20b")
-        effort = values.get("LLM_REASONING_EFFORT", "low") or ""
-        if effort not in {"", "low", "medium", "high"}:
-            raise ConfigError("LLM_REASONING_EFFORT: low, medium, high или пустое значение.")
+        model = value("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
+        effort = values.get("LLM_REASONING_EFFORT", "none") or ""
+        if effort not in {"", "none", "low", "medium", "high"}:
+            raise ConfigError("LLM_REASONING_EFFORT: none, low, medium, high или пустое значение.")
         if len(model) > 128 or any(c.isspace() or ord(c) < 32 for c in model):
             raise ConfigError("LLM_MODEL: некорректное имя модели.")
         if any(ord(c) < 32 for c in api_key):

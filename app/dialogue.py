@@ -3,6 +3,7 @@ from app.context import build_context
 from app.llm import Completion, LLMClient
 from app.prompts import PROMPTS
 from app.storage import UserSession
+from app.translation import translation_request
 
 
 class Dialogue:
@@ -12,10 +13,15 @@ class Dialogue:
 
     async def respond(self, session: UserSession, text: str) -> Completion:
         preferences = await session.preferences()
+        model_text = text
+        if preferences.mode == "translate":
+            language, content = translation_request(text, preferences.translation_language)
+            await session.set_translation_language(language)
+            model_text = f"Целевой язык: {language}\nТекст для перевода:\n{content}"
         messages = build_context(
             PROMPTS[preferences.mode],
             await session.history(),
-            text,
+            model_text,
             self.settings.history_max_messages,
             self.settings.history_max_tokens,
         )

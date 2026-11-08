@@ -130,8 +130,18 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
     pool = await create_pool(settings)
     repository = Repository(pool, settings)
     try:
+        await pool.execute(
+            "CREATE TABLE lab_schema_version (version integer PRIMARY KEY); "
+            "INSERT INTO lab_schema_version VALUES (1); "
+            "CREATE TABLE assistant_users (user_id bigint PRIMARY KEY, "
+            "mode text NOT NULL DEFAULT 'study', temperature numeric(2,1) NOT NULL DEFAULT 0.3); "
+            "INSERT INTO assistant_users VALUES (99, 'translate', 0.7)"
+        )
         await repository.initialize()
         await repository.initialize()
+        async with repository.session(99) as legacy:
+            assert await legacy.preferences() == Preferences("translate", 0.7)
+            await legacy.set_translation_language("de")
         async with repository.session(41) as user:
             await user.save_turn("Вопрос", "Ответ")
             await user.set_temperature(0.7)
@@ -145,17 +155,23 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
         await pool.close()
         pool = await create_pool(settings)
         repository = Repository(pool, settings)
+        await repository.initialize()
+        async with repository.session(99) as legacy:
+            assert await legacy.preferences() == Preferences("translate", 0.7, "немецкий")
         async with repository.session(41) as user:
             assert await user.preferences() == Preferences("study", 0.7)
             assert await user.history() == [Turn("Вопрос", "Ответ")]
             await user.set_mode("review")
             assert await user.history() == []
             assert await user.preferences() == Preferences("review", 0.7)
+            await user.set_translation_language("en")
+            assert (await user.preferences()).translation_language == "английский"
             await user.save_turn("Код", "Проверка")
             await user.reset()
-            assert await user.preferences() == Preferences("review", 0.7)
+            assert await user.preferences() == Preferences("review", 0.7, "английский")
         async with repository.session(42) as other:
             assert await other.history() == [Turn("Другой", "Другой ответ")]
+            assert await other.preferences() == Preferences("study", 0.3)
         bounded = Repository(pool, replace(settings, history_max_messages=2))
         async with bounded.session(41) as user:
             await user.save_turn("Первый", "1")

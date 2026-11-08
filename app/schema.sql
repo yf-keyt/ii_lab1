@@ -15,4 +15,7 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS assistant_turns_user_order ON assistant_turns (user_id, id DESC);
-INSERT INTO lab_schema_version (version) VALUES (1) ON CONFLICT DO NOTHING;
+ALTER TABLE assistant_users ADD COLUMN IF NOT EXISTS translation_language text
+    CHECK (char_length(translation_language) BETWEEN 2 AND 40);
+DELETE FROM lab_schema_version WHERE version=1;
+INSERT INTO lab_schema_version (version) VALUES (2) ON CONFLICT DO NOTHING;

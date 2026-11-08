@@ -8,6 +8,7 @@ from app.config import Settings
 from app.context import Turn, estimate_tokens
 from app.llm import TEMPERATURES
 from app.prompts import PROMPTS
+from app.translation import normalize_language
 
 
 class BusyError(Exception):
@@ -18,6 +19,7 @@ class BusyError(Exception):
 class Preferences:
     mode: str
     temperature: float
+    translation_language: str | None = None
 
 
 class UserSession:
@@ -28,9 +30,10 @@ class UserSession:
 
     async def preferences(self) -> Preferences:
         row = await self.connection.fetchrow(
-            "SELECT mode, temperature FROM assistant_users WHERE user_id=$1", self.user_id
+            "SELECT mode, temperature, translation_language FROM assistant_users WHERE user_id=$1",
+            self.user_id,
         )
-        return Preferences(row["mode"], float(row["temperature"]))
+        return Preferences(row["mode"], float(row["temperature"]), row["translation_language"])
 
     async def history(self) -> list[Turn]:
         rows = await self.connection.fetch(
@@ -44,14 +47,32 @@ class UserSession:
     async def reset(self) -> None:
         await self.connection.execute("DELETE FROM assistant_turns WHERE user_id=$1", self.user_id)
 
-    async def set_mode(self, mode: str) -> None:
+    async def set_mode(self, mode: str, language: str | None = None) -> None:
         if mode not in PROMPTS:
             raise ValueError("Invalid mode")
+        if language is not None:
+            language = normalize_language(language)
         async with self.connection.transaction():
             await self.connection.execute(
-                "UPDATE assistant_users SET mode=$2 WHERE user_id=$1", self.user_id, mode
+                "UPDATE assistant_users SET mode=$2, "
+                "translation_language=COALESCE($3, translation_language) WHERE user_id=$1",
+                self.user_id,
+                mode,
+                language,
             )
             await self.reset()
+
+    async def set_translation_language(self, language: str) -> None:
+        language = normalize_language(language)
+        async with self.connection.transaction():
+            changed = await self.connection.fetchval(
+                "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1 "
+                "AND translation_language IS DISTINCT FROM $2 RETURNING user_id",
+                self.user_id,
+                language,
+            )
+            if changed is not None:
+                await self.reset()
 
     async def set_temperature(self, temperature: float) -> None:
         if temperature not in TEMPERATURES:
@@ -102,7 +123,7 @@ class Repository:
             await connection.execute("SELECT pg_advisory_xact_lock(-901201)")
             await connection.execute(schema)
             versions = await connection.fetch("SELECT version FROM lab_schema_version")
-            if {row["version"] for row in versions} != {1}:
+            if {row["version"] for row in versions} != {2}:
                 raise RuntimeError("Unsupported database schema version")
 
     @asynccontextmanager

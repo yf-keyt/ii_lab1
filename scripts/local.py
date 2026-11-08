@@ -35,8 +35,8 @@ def prepare_env(
         "POSTGRES_USER": "bot",
         "LOG_LEVEL": "INFO",
         "HEALTH_PORT": "8080",
-        "LLM_BASE_URL": "https://api.groq.com/openai/v1",
-        "LLM_MODEL": "openai/gpt-oss-20b",
+        "LLM_BASE_URL": "https://openrouter.ai/api/v1",
+        "LLM_MODEL": "nvidia/nemotron-3-ultra-550b-a55b:free",
     }
     for key, default in defaults.items():
         if not values.get(key):
@@ -53,7 +53,7 @@ def prepare_env(
     if cloud and not merged.get("TELEGRAM_PROXY_URL"):
         raise ConfigError("Для облака необходимо указать внешний прокси Telegram.")
     if not merged.get("LLM_API_KEY"):
-        updates["LLM_API_KEY"] = ask("API-ключ Groq (ввод скрыт): ").strip()
+        updates["LLM_API_KEY"] = ask("API-ключ LLM-провайдера (ввод скрыт): ").strip()
         merged.update(updates)
     Settings.load(path, environ=merged)
     if not path.exists():

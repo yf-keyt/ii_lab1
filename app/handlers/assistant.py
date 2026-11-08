@@ -9,18 +9,21 @@ from aiogram.utils.chat_action import ChatActionSender
 
 from app.context import InputTooLong
 from app.dialogue import Dialogue
+from app.formatting import render_answer
 from app.llm import LLMError
 from app.storage import BusyError, Repository
+from app.translation import TranslationLanguageError, normalize_language
 
 logger = logging.getLogger(__name__)
 START_TEXT = (
     "AI-ассистент студента.\n"
     "/study — вопросы по программированию\n"
-    "/translate — перевод на указанный язык\n"
+    "/translate en — перевод на английский; можно указать название другого языка\n"
     "/review — проверка кода\n"
     "/settings — настройки; /settings 0.3 — изменить temperature\n"
     "/reset — очистить историю\n"
-    "Сообщения сохраняются в базе и передаются Groq для ответа. Не отправляйте секреты."
+    "Сообщения сохраняются в базе и передаются LLM-провайдеру для ответа. "
+    "Не отправляйте секреты."
 )
 ERRORS = {
     "timeout": "Модель не ответила вовремя. Попробуйте позже.",
@@ -28,23 +31,6 @@ ERRORS = {
     "invalid": "Модель вернула некорректный ответ. Попробуйте ещё раз.",
     "unavailable": "Сервис модели недоступен. Попробуйте позже.",
 }
-
-
-def split_answer(text: str, limit: int = 4096) -> list[str]:
-    if limit < 2:
-        raise ValueError("Message limit must be at least 2")
-    parts = []
-    start = units = 0
-    # UTF-16 units also respect Telegram's handling of astral Unicode characters.
-    for index, char in enumerate(text):
-        width = 2 if ord(char) > 0xFFFF else 1
-        if units + width > limit:
-            parts.append(text[start:index])
-            start, units = index, 0
-        units += width
-    if start < len(text):
-        parts.append(text[start:])
-    return parts
 
 
 def create_router(repository: Repository, dialogue: Dialogue) -> Router:
@@ -65,6 +51,8 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
             await message.answer("Предыдущий запрос ещё обрабатывается. Повторите позже.")
         except InputTooLong:
             await message.answer("Сообщение слишком длинное для контекста. Сократите его.")
+        except TranslationLanguageError as exc:
+            await message.answer(str(exc), parse_mode=None)
         except LLMError as exc:
             await message.answer(ERRORS[exc.kind])
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
@@ -78,8 +66,21 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
     @router.message(Command("study", "translate", "review"))
     async def mode(message: Message, command: CommandObject) -> None:
         async def action(session):
-            await session.set_mode(command.command)
+            language = (
+                normalize_language(command.args)
+                if command.command == "translate" and command.args
+                else None
+            )
+            await session.set_mode(command.command, language)
             await message.answer(f"Режим: /{command.command}. История очищена.", parse_mode=None)
+            if command.command == "translate":
+                prefs = await session.preferences()
+                await message.answer(
+                    f"Язык перевода: {prefs.translation_language}. Отправьте текст."
+                    if prefs.translation_language
+                    else "Укажите язык: /translate en или «На английский: ваш текст».",
+                    parse_mode=None,
+                )
 
         await handle(message, action)
 
@@ -108,6 +109,8 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
                 f"temperature: {preferences.temperature:.1f}",
                 parse_mode=None,
             )
+            if preferences.translation_language:
+                await message.answer(f"Язык перевода: {preferences.translation_language}.")
 
         await handle(message, action)
 
@@ -122,9 +125,10 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
             return
 
         async def action(session):
+            preferences = await session.preferences()
             answer = await dialogue.respond(session, message.text)
-            for part in split_answer(answer.text):
-                await message.answer(part, parse_mode=None)
+            for part in render_answer(answer.text, markdown=preferences.mode != "translate"):
+                await message.answer(part.text, entities=part.entities, parse_mode=None)
             if answer.finish_reason == "length":
                 await message.answer("Ответ достиг лимита генерации. Можно попросить продолжить.")
 
