@@ -196,6 +196,16 @@ async def test_long_response_preserved_in_order_without_markup(harness):
     assert all(0 < len(part.encode("utf-16-le")) // 2 <= 4096 for part in parts)
 
 
+async def test_translation_sends_content_after_whitespace_without_losing_history(harness):
+    send, repository, client, _ = harness
+    await send("/translate en")
+    first = "a" * 4096
+    answer = first + "\n" * 4096 + "Last part."
+    client.complete.return_value = Completion(answer, {}, "stop")
+    assert await send("Текст для перевода") == [first, "Last part."]
+    assert repository.users[41].turns == [Turn("Текст для перевода", answer)]
+
+
 async def test_private_only_commands_unknown_and_busy(harness):
     send, repository, client, _ = harness
     assert await send("Запрос", chat_type="group") == []

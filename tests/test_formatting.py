@@ -65,6 +65,22 @@ def test_long_code_block_preserves_literal_content_and_language():
     assert all(chunk.entities[0].length == utf16_length(chunk.text) for chunk in chunks)
 
 
+def test_code_at_message_limit_does_not_emit_newline_only_tail():
+    line = "# " + "x" * 4094
+    (chunk,) = render_answer(f"```python\n{line}\n```")
+    assert chunk.text == line
+    assert spans(chunk) == [("pre", line)]
+
+
+def test_code_entities_are_rebased_after_a_whitespace_only_chunk():
+    first = "# " + "x" * 4094
+    last = 'print("\U0001f600")\n'
+    chunks = render_answer(f"```python\n{first}" + "\n" * 4096 + f"{last}```")
+    assert [chunk.text for chunk in chunks] == [first, last]
+    assert spans(chunks[1]) == [("pre", last)]
+    assert chunks[1].entities[0].language == "python"
+
+
 def test_ordered_nested_lists_and_table():
     (chunk,) = render_answer("3. first\n4. second\n   - nested")
     assert chunk.text == "3. first\n4. second\n  - nested"

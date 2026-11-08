@@ -144,6 +144,10 @@ def render_answer(source: str, *, markdown: bool = True) -> list[FormattedChunk]
     offset = 0
     for part in split_answer(text):
         end = offset + utf16_length(part)
+        if not part.strip():
+            # Telegram rejects whitespace-only messages; keep offsets in the original text.
+            offset = end
+            continue
         clipped = []
         for entity in entities:
             left = max(entity.offset, offset)
