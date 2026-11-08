@@ -35,7 +35,7 @@ ERRORS = {
 
 def create_router(repository: Repository, dialogue: Dialogue) -> Router:
     router = Router(name="assistant")
-    router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot)
+    router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot, F.text)
 
     async def handle(message: Message, action, *, typing: bool = False) -> None:
         try:

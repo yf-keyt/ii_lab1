@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.methods import SendMessage
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import Chat, Message, PhotoSize, Update, User
 
 from app.config import ConfigError, Settings
 from app.context import InputTooLong, Turn, build_context, estimate_tokens
@@ -77,8 +77,13 @@ async def harness():
     dispatcher = Dispatcher()
     dispatcher.include_router(create_router(repository, dialogue))
 
-    async def send(text, user_id=41, chat_type="private"):
+    async def send(text, user_id=41, chat_type="private", *, caption=None):
         bot.session.reset_mock()
+        media = (
+            {"photo": [PhotoSize(file_id="photo", file_unique_id="unique", width=1, height=1)]}
+            if caption is not None
+            else {}
+        )
         await dispatcher.feed_update(
             bot,
             Update(
@@ -89,6 +94,8 @@ async def harness():
                     chat=Chat(id=user_id, type=chat_type),
                     from_user=User(id=user_id, is_bot=False, first_name="Test"),
                     text=text,
+                    caption=caption,
+                    **media,
                 ),
             ),
         )
@@ -101,6 +108,16 @@ async def harness():
 
     yield send, repository, client, settings
     await bot.session.close()
+
+
+@pytest.mark.parametrize(
+    "caption", ["/start", "/study", "/translate de", "/review", "/settings 0.7", "/reset"]
+)
+async def test_photo_caption_is_not_processed_as_command(harness, caption):
+    send, repository, client, _ = harness
+    assert await send(None, caption=caption) == []
+    assert repository.users == {}
+    client.complete.assert_not_awaited()
 
 
 async def test_messages_roles_parameters_and_user_isolation(harness):
