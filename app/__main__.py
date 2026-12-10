@@ -9,10 +9,13 @@ from app.config import ConfigError, Settings
 from app.db import create_pool
 from app.dialogue import Dialogue
 from app.handlers.assistant import create_router
+from app.handlers.reminders import create_reminder_router
 from app.health import HealthState, start_health_server
 from app.lifecycle import TaskTracker
 from app.llm import LLMClient
 from app.logging_setup import configure_logging
+from app.reminder_client import ReminderMCPClient, reminder_server_parameters
+from app.reminders import ReminderActions
 from app.storage import Repository
 from app.telegram import create_bot
 
@@ -44,6 +47,12 @@ async def run(settings: Settings) -> None:
         dialogue = Dialogue(LLMClient(settings, llm_session), settings)
         dispatcher = Dispatcher()
         dispatcher.update.outer_middleware(tracker)
+        dispatcher.include_router(
+            create_reminder_router(
+                ReminderActions(state.pool, settings.bot_token),
+                ReminderMCPClient(reminder_server_parameters(settings)),
+            )
+        )
         dispatcher.include_router(create_router(repository, dialogue))
         runner = await start_health_server(state, settings.health_port)
         state.polling_task = asyncio.create_task(

@@ -8,7 +8,12 @@ import asyncpg
 
 # Same lock as the Lab 1 initializer.
 SCHEMA_LOCK = -901201
-MIGRATION_FILES = ("001_dialogue.sql", "002_translation_language.sql", "003_user_timezone.sql")
+MIGRATION_FILES = (
+    "001_dialogue.sql",
+    "002_translation_language.sql",
+    "003_user_timezone.sql",
+    "004_reminders.sql",
+)
 
 V2_COLUMNS = {
     ("assistant_users", "user_id"): ("bigint", False),

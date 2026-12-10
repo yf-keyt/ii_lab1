@@ -1,9 +1,9 @@
 import asyncpg
 
-from app.config import Settings
+from app.config import ReminderDatabase, Settings
 
 
-async def create_pool(settings: Settings) -> asyncpg.Pool:
+async def create_pool(settings: Settings | ReminderDatabase) -> asyncpg.Pool:
     # Небольшого пула достаточно для учебной ВМ. Таблицы добавляют студенты.
     pool = await asyncpg.create_pool(
         host=settings.postgres_host,

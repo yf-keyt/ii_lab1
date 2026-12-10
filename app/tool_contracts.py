@@ -12,6 +12,14 @@ ErrorCode = Literal[
     "weather_invalid_response",
     "schedule_unavailable",
     "schedule_invalid_data",
+    "invalid_timezone",
+    "timezone_required",
+    "timezone_mismatch",
+    "ambiguous_local_time",
+    "reminder_past",
+    "confirmation_denied",
+    "confirmation_expired",
+    "reminder_unavailable",
 ]
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -22,6 +30,15 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "weather_invalid_response": "Сервис погоды вернул некорректные данные.",
     "schedule_unavailable": "Источник расписания недоступен.",
     "schedule_invalid_data": "Данные расписания некорректны.",
+    "invalid_timezone": "Укажите зону IANA, например /timezone Europe/Moscow.",
+    "timezone_required": "Сначала укажите часовой пояс командой /timezone.",
+    "timezone_mismatch": "Смещение не совпадает с часовым поясом. Уточните дату и время.",
+    "ambiguous_local_time": "Это местное время неоднозначно или отсутствует из-за перевода часов. "
+    "Укажите время с явным смещением.",
+    "reminder_past": "Время напоминания должно быть в будущем.",
+    "confirmation_denied": "Это действие недоступно для подтверждения.",
+    "confirmation_expired": "Срок подтверждения истёк. Подготовьте напоминание заново.",
+    "reminder_unavailable": "Статус записи пока не подтверждён. Повторите подтверждение.",
 }
 
 

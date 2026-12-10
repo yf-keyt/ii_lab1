@@ -36,6 +36,35 @@ class ScheduleSettings:
 
 
 @dataclass(frozen=True)
+class ReminderDatabase:
+    postgres_host: str
+    postgres_port: int
+    postgres_db: str
+    postgres_user: str
+    postgres_password: str = field(repr=False)
+
+    @classmethod
+    def load(cls, environ: Mapping[str, str] | None = None) -> "ReminderDatabase | None":
+        values = os.environ if environ is None else environ
+        password = values.get("POSTGRES_PASSWORD")
+        if not password:
+            return None
+        try:
+            port = int(values.get("POSTGRES_PORT", "5432"))
+            if not 1 <= port <= 65535:
+                raise ValueError
+        except ValueError:
+            raise ConfigError("POSTGRES_PORT: нужен номер порта от 1 до 65535.") from None
+        return cls(
+            values.get("POSTGRES_HOST", "127.0.0.1"),
+            port,
+            values.get("POSTGRES_DB", "bot"),
+            values.get("POSTGRES_USER", "bot"),
+            password,
+        )
+
+
+@dataclass(frozen=True)
 class Settings:
     bot_token: str = field(repr=False)
     postgres_password: str = field(repr=False)
@@ -54,6 +83,8 @@ class Settings:
     llm_max_output_tokens: int = 2048
     history_max_messages: int = 20
     history_max_tokens: int = 5000
+    mcp_postgres_user: str = ""
+    mcp_postgres_password: str = field(default="", repr=False)
 
     @classmethod
     def load(
@@ -145,6 +176,10 @@ class Settings:
             raise ConfigError("LLM_MODEL: некорректное имя модели.")
         if any(ord(c) < 32 for c in api_key):
             raise ConfigError("LLM_API_KEY: ключ содержит недопустимые символы.")
+        mcp_user = value("MCP_POSTGRES_USER")
+        mcp_password = value("MCP_POSTGRES_PASSWORD")
+        if bool(mcp_user) != bool(mcp_password):
+            raise ConfigError("Задайте MCP_POSTGRES_USER и MCP_POSTGRES_PASSWORD вместе.")
         return cls(
             bot_token=token,
             postgres_password=password,
@@ -163,4 +198,6 @@ class Settings:
             llm_max_output_tokens=integer("LLM_MAX_OUTPUT_TOKENS", 2048, 64, 8192),
             history_max_messages=integer("HISTORY_MAX_MESSAGES", 20, 0, 100),
             history_max_tokens=integer("HISTORY_MAX_TOKENS", 5000, 2048, 65536),
+            mcp_postgres_user=mcp_user,
+            mcp_postgres_password=mcp_password,
         )

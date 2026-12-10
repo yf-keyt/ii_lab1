@@ -62,7 +62,7 @@ async def test_adopt_lab1_v2_without_changing_users_or_history(database):
         async with repository.session(42) as user:
             assert await user.preferences() == Preferences("review", 1.0)
             assert await user.history() == [Turn("Код", "Пример")]
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 3
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 4
 
 
 async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(database, monkeypatch):
@@ -78,7 +78,7 @@ async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(data
         assert await pool.fetchval("SELECT to_regclass('schema_migrations')") is None
         assert await pool.fetchval("SELECT to_regclass('assistant_users')") is None
         await repository.initialize()
-        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 3
+        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 4
 
 
 async def test_unknown_legacy_version_and_invalid_ledger_refuse_startup(database):
@@ -118,3 +118,30 @@ async def test_unknown_legacy_version_and_invalid_ledger_refuse_startup(database
                 migration.checksum,
             )
         await repository.initialize()
+
+
+async def test_upgrade_v3_preserves_timezone_and_existing_dialogue(database, monkeypatch):
+    settings, *_ = database
+    migrations = migrate._load_migrations()
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "_load_migrations", lambda: migrations[:3])
+            await repository.initialize()
+        await pool.execute(
+            """
+            INSERT INTO assistant_users (user_id, mode, temperature, translation_language, timezone)
+                VALUES (41, 'translate', 0.7, 'немецкий', 'Europe/Berlin');
+            INSERT INTO assistant_turns (user_id, user_text, assistant_text)
+                VALUES (41, 'Раз', 'Один');
+            """
+        )
+        await repository.initialize()
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 4
+        assert await pool.fetchval("SELECT timezone FROM assistant_users WHERE user_id = 41") == (
+            "Europe/Berlin"
+        )
+        assert await pool.fetchval("SELECT count(*) FROM reminders") == 0
+        async with repository.session(41) as user:
+            assert await user.preferences() == Preferences("translate", 0.7, "немецкий")
+            assert await user.history() == [Turn("Раз", "Один")]

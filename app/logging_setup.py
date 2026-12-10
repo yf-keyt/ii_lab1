@@ -33,6 +33,7 @@ def configure_logging(settings: Settings) -> None:
                 settings.bot_token,
                 settings.llm_api_key,
                 settings.postgres_password,
+                settings.mcp_postgres_password,
                 settings.telegram_proxy_url,
                 proxy.password or "",
                 unquote(proxy.password or ""),
@@ -41,3 +42,5 @@ def configure_logging(settings: Settings) -> None:
     )
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.basicConfig(level=settings.log_level, handlers=[handler], force=True)
+    # Protocol diagnostics can include raw metadata carrying confirmation proof.
+    logging.getLogger("mcp").setLevel(logging.CRITICAL + 1)

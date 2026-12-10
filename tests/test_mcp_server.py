@@ -28,13 +28,13 @@ async def connect(path, zone="UTC", *, args=None):
             yield session
 
 
-async def test_real_stdio_server_lists_two_tools_and_week_and_serves_schedule(tmp_path):
+async def test_real_stdio_server_lists_tools_and_week_and_serves_schedule(tmp_path):
     path = write_schedule(tmp_path / "schedule.json", [{"date": "2026-10-12", "lessons": [LESSON]}])
     async with connect(path) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        assert set(tools) == {"get_weather", "get_schedule"}
+        assert set(tools) == {"get_weather", "get_schedule", "add_reminder"}
         for tool in tools.values():
-            assert tool.annotations.read_only_hint is True
+            assert tool.annotations.read_only_hint is (tool.name != "add_reminder")
             Draft202012Validator.check_schema(tool.input_schema)
             Draft202012Validator.check_schema(tool.output_schema)
         assert [resource.uri for resource in (await client.list_resources()).resources] == [

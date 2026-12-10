@@ -11,7 +11,10 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 from pydantic import Field, TypeAdapter, ValidationError
 
-from app.config import ConfigError, ScheduleSettings
+from app.config import ConfigError, ReminderDatabase, ScheduleSettings
+from app.db import create_pool
+from app.reminder_time import ReminderQuery, ReminderReceipt
+from app.reminders import ReminderWriter
 from app.schedule import WEEK_URI, DailySchedule, Schedule, ScheduleQuery
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
 from app.weather import AmbiguousCity, CityNotFound, Weather, WeatherCurrent, WeatherQuery
@@ -24,6 +27,9 @@ WEATHER_OUTPUT = TypeAdapter(
     ]
 )
 SCHEDULE_OUTPUT = TypeAdapter(Annotated[DailySchedule | ToolFailure, Field(discriminator="status")])
+REMINDER_OUTPUT = TypeAdapter(
+    Annotated[ReminderReceipt | ToolFailure, Field(discriminator="status")]
+)
 
 TOOLS = (
     types.Tool(
@@ -41,6 +47,15 @@ TOOLS = (
         inputSchema=ScheduleQuery.model_json_schema(),
         outputSchema={"type": "object", **SCHEDULE_OUTPUT.json_schema()},
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    ),
+    types.Tool(
+        name="add_reminder",
+        description="Сохранить напоминание после явного подтверждения в Telegram.",
+        inputSchema=ReminderQuery.model_json_schema(),
+        outputSchema={"type": "object", **REMINDER_OUTPUT.json_schema()},
+        annotations=types.ToolAnnotations(
+            readOnlyHint=False, idempotentHint=True, openWorldHint=False
+        ),
     ),
 )
 WEEK_RESOURCE = types.Resource(
@@ -61,7 +76,7 @@ def _result(value: ToolModel) -> types.CallToolResult:
     return types.CallToolResult(content=[], structuredContent=value.model_dump(mode="json"))
 
 
-def create_server(weather: Weather, schedule: Schedule) -> Server:
+def create_server(weather: Weather, schedule: Schedule, writer: ReminderWriter | None) -> Server:
     async def list_tools(_, __):
         return types.ListToolsResult(tools=list(TOOLS))
 
@@ -71,6 +86,11 @@ def create_server(weather: Weather, schedule: Schedule) -> Server:
                 result = await weather.for_city(WeatherQuery.model_validate(params.arguments))
             elif params.name == "get_schedule":
                 result = await schedule.on_date(ScheduleQuery.model_validate(params.arguments))
+            elif params.name == "add_reminder":
+                query = ReminderQuery.model_validate(params.arguments)
+                if writer is None:
+                    raise ToolDataError("confirmation_denied")
+                result = await writer.consume(query, params.meta)
             else:
                 raise ToolDataError("unknown_tool")
         except ValidationError:
@@ -110,19 +130,29 @@ def create_server(weather: Weather, schedule: Schedule) -> Server:
     )
 
 
-async def serve(settings: ScheduleSettings) -> None:
-    async with ClientSession() as session, stdio_server() as (read, write):
-        server = create_server(Weather(session), Schedule(settings.path, settings.timezone))
-        await server.run(read, write, server.create_initialization_options())
+async def serve(settings: ScheduleSettings, database: ReminderDatabase | None) -> None:
+    pool = await create_pool(database) if database else None
+    try:
+        async with ClientSession() as session, stdio_server() as (read, write):
+            server = create_server(
+                Weather(session),
+                Schedule(settings.path, settings.timezone),
+                ReminderWriter(pool) if pool else None,
+            )
+            await server.run(read, write, server.create_initialization_options())
+    finally:
+        if pool:
+            await pool.close()
 
 
 def main() -> int:
     try:
         settings = ScheduleSettings.load()
+        database = ReminderDatabase.load()
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    asyncio.run(serve(settings))
+    asyncio.run(serve(settings, database))
     return 0
 
 
