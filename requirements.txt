@@ -7,3 +7,4 @@ markdown-it-py==4.2.0
 mcp==2.3.0
 anyio==4.16.0
 jsonschema==4.26.0
+tzdata==2026.6

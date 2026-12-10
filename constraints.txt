@@ -52,3 +52,4 @@ sse-starlette==3.7.1
 starlette==1.10.0
 truststore==0.10.5
 uvicorn==0.56.0
+tzdata==2026.6

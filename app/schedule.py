@@ -1,0 +1,127 @@
+"""Локальное расписание и календарная неделя в заданной IANA-зоне."""
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+from anyio import to_thread
+from pydantic import AfterValidator, Field, StringConstraints, ValidationError, model_validator
+
+from app.tool_contracts import ToolDataError, ToolModel
+
+WEEK_URI = "schedule://current-week"
+MAX_SCHEDULE_BYTES = 1_048_576
+
+
+def _valid_date(value: str) -> str:
+    date.fromisoformat(value)
+    return value
+
+
+Day = Annotated[
+    str,
+    StringConstraints(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
+    AfterValidator(_valid_date),
+]
+LocalTime = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class ScheduleQuery(ToolModel):
+    date: Day
+
+
+class Lesson(ToolModel, frozen=True):
+    start: LocalTime
+    end: LocalTime
+    title: Label
+    location: Label
+
+    @model_validator(mode="after")
+    def check_time_order(self) -> "Lesson":
+        if self.end <= self.start:
+            raise ValueError("Lesson end must follow the start")
+        return self
+
+
+class ScheduleDay(ToolModel):
+    date: Day
+    lessons: list[Lesson] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def check_duplicates(self) -> "ScheduleDay":
+        if len(set(self.lessons)) != len(self.lessons):
+            raise ValueError("Duplicate lessons")
+        return self
+
+
+class ScheduleDocument(ToolModel):
+    source: Label
+    days: list[ScheduleDay] = Field(max_length=3660)
+
+
+class DailySchedule(ScheduleDay):
+    status: Literal["ok"] = "ok"
+    source: Label
+    timezone: str
+
+
+class WeeklySchedule(ToolModel):
+    source: Label
+    timezone: str
+    days: list[ScheduleDay] = Field(min_length=7, max_length=7)
+
+
+class Schedule:
+    def __init__(
+        self,
+        path: Path,
+        zone: ZoneInfo,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.path = path
+        self.zone = zone
+        self.clock = clock
+
+    def _load(self) -> tuple[str, dict[str, list[Lesson]]]:
+        try:
+            if not self.path.is_file():
+                raise ToolDataError("schedule_unavailable")
+            with self.path.open("rb") as file:
+                data = file.read(MAX_SCHEDULE_BYTES + 1)
+        except OSError:
+            raise ToolDataError("schedule_unavailable") from None
+        if len(data) > MAX_SCHEDULE_BYTES:
+            raise ToolDataError("schedule_invalid_data")
+        try:
+            document = ScheduleDocument.model_validate_json(data)
+            days = {
+                day.date: sorted(
+                    day.lessons, key=lambda lesson: (lesson.start, lesson.end, lesson.title)
+                )
+                for day in document.days
+            }
+            if len(days) != len(document.days):
+                raise ValueError("Duplicate days")
+        except (ValidationError, ValueError):
+            raise ToolDataError("schedule_invalid_data") from None
+        return document.source, days
+
+    async def on_date(self, query: ScheduleQuery) -> DailySchedule:
+        source, days = await to_thread.run_sync(self._load)
+        return DailySchedule(
+            date=query.date, lessons=days.get(query.date, []), source=source, timezone=self.zone.key
+        )
+
+    async def current_week(self) -> WeeklySchedule:
+        local_today = self.clock().astimezone(self.zone).date()
+        monday = local_today - timedelta(days=local_today.weekday())
+        source, days = await to_thread.run_sync(self._load)
+        dates = [(monday + timedelta(days=offset)).isoformat() for offset in range(7)]
+        return WeeklySchedule(
+            source=source,
+            timezone=self.zone.key,
+            days=[ScheduleDay(date=day, lessons=days.get(day, [])) for day in dates],
+        )

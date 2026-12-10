@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram.utils.token import TokenValidationError, validate_token
 from dotenv import dotenv_values
@@ -12,6 +13,26 @@ from dotenv import dotenv_values
 
 class ConfigError(ValueError):
     """Ошибка настройки без секретных значений в сообщении."""
+
+
+@dataclass(frozen=True)
+class ScheduleSettings:
+    path: Path
+    timezone: ZoneInfo
+
+    @classmethod
+    def load(cls, environ: Mapping[str, str] | None = None) -> "ScheduleSettings":
+        values = os.environ if environ is None else environ
+        path = (
+            values.get("SCHEDULE_PATH")
+            or Path(__file__).with_name("data") / "schedule.example.json"
+        )
+        zone = values.get("SCHEDULE_TIMEZONE") or "Europe/Moscow"
+        try:
+            timezone = ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ConfigError("SCHEDULE_TIMEZONE: нужна действительная зона IANA.") from None
+        return cls(Path(path).expanduser(), timezone)
 
 
 @dataclass(frozen=True)
