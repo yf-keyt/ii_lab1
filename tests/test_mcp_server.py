@@ -110,6 +110,14 @@ async def test_weather_results_over_stdio(tmp_path, weather_api):
         assert not result.is_error
         assert result.structured_content["status"] == "ambiguous"
         assert len(result.structured_content["candidates"]) == 2
+        selected = await client.call_tool(
+            "get_weather", {"city": "Казань"}, meta={"itmo.weather/selection": OTHER_KAZAN["id"]}
+        )
+        assert selected.structured_content["place"]["id"] == OTHER_KAZAN["id"]
+        missing = await client.call_tool(
+            "get_weather", {"city": "Казань"}, meta={"itmo.weather/selection": 9000000}
+        )
+        assert missing.structured_content["status"] == "not_found"
 
         state["geo"]["results"] = []
         result = await client.call_tool("get_weather", {"city": "Казань"})

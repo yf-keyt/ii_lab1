@@ -83,7 +83,12 @@ def create_server(weather: Weather, schedule: Schedule, writer: ReminderWriter |
     async def call_tool(_, params: types.CallToolRequestParams):
         try:
             if params.name == "get_weather":
-                result = await weather.for_city(WeatherQuery.model_validate(params.arguments))
+                selected_id = (params.meta or {}).get("itmo.weather/selection")
+                if selected_id is not None and (type(selected_id) is not int or selected_id <= 0):
+                    raise ToolDataError("invalid_arguments")
+                result = await weather.for_city(
+                    WeatherQuery.model_validate(params.arguments), selected_id=selected_id
+                )
             elif params.name == "get_schedule":
                 result = await schedule.on_date(ScheduleQuery.model_validate(params.arguments))
             elif params.name == "add_reminder":

@@ -85,6 +85,8 @@ class Settings:
     history_max_tokens: int = 5000
     mcp_postgres_user: str = ""
     mcp_postgres_password: str = field(default="", repr=False)
+    schedule_path: str = ""
+    schedule_timezone: str = "Europe/Moscow"
 
     @classmethod
     def load(
@@ -200,4 +202,6 @@ class Settings:
             history_max_tokens=integer("HISTORY_MAX_TOKENS", 5000, 2048, 65536),
             mcp_postgres_user=mcp_user,
             mcp_postgres_password=mcp_password,
+            schedule_path=value("SCHEDULE_PATH"),
+            schedule_timezone=value("SCHEDULE_TIMEZONE", "Europe/Moscow"),
         )

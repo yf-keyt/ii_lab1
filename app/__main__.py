@@ -5,15 +5,19 @@ import logging
 from aiogram import Dispatcher
 from aiohttp import ClientSession
 
+from app.agent import Agent
+from app.agent_mcp import MCPTools, server_parameters
 from app.config import ConfigError, Settings
 from app.db import create_pool
 from app.dialogue import Dialogue
+from app.handlers.agent import create_agent_router
 from app.handlers.assistant import create_router
 from app.handlers.reminders import create_reminder_router
 from app.health import HealthState, start_health_server
 from app.lifecycle import TaskTracker
 from app.llm import LLMClient
 from app.logging_setup import configure_logging
+from app.mcp_client import DiscoveryError
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
@@ -45,15 +49,24 @@ async def run(settings: Settings) -> None:
         await repository.initialize()
         llm_session = ClientSession()
         dialogue = Dialogue(LLMClient(settings, llm_session), settings)
+        mcp = MCPTools(server_parameters(settings))
+        try:
+            await mcp.catalog()
+        except DiscoveryError:
+            pass
+        reminders = ReminderActions(state.pool, settings.bot_token)
+        agent = Agent(dialogue, mcp, reminders)
         dispatcher = Dispatcher()
         dispatcher.update.outer_middleware(tracker)
         dispatcher.include_router(
             create_reminder_router(
-                ReminderActions(state.pool, settings.bot_token),
+                reminders,
                 ReminderMCPClient(reminder_server_parameters(settings)),
+                state.pool,
             )
         )
-        dispatcher.include_router(create_router(repository, dialogue))
+        dispatcher.include_router(create_agent_router(repository, agent))
+        dispatcher.include_router(create_router(repository, dialogue, agent))
         runner = await start_health_server(state, settings.health_port)
         state.polling_task = asyncio.create_task(
             dispatcher.start_polling(

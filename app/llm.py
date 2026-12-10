@@ -139,20 +139,26 @@ class LLMClient:
         messages: list[dict[str, Any]],
         temperature: float,
         tools: tuple[FunctionTool, ...],
+        *,
+        force_tool: str | None = None,
     ) -> Completion | ToolCallCompletion:
-        return await self._request(messages, temperature, tools)
+        return await self._request(messages, temperature, tools, force_tool=force_tool)
 
     async def _request(
         self,
         messages: list[dict[str, Any]],
         temperature: float,
         tools: tuple[FunctionTool, ...],
+        *,
+        force_tool: str | None = None,
     ) -> Completion | ToolCallCompletion:
         if temperature not in TEMPERATURES:
             raise ValueError("Invalid temperature")
         allowed = {tool.name for tool in tools}
         if len(allowed) != len(tools):
             raise ValueError("Duplicate tool names")
+        if force_tool is not None and force_tool not in allowed:
+            raise ValueError("Forced tool is not offered")
         tool_options = {}
         if tools:
             tool_options = {
@@ -167,7 +173,9 @@ class LLMClient:
                     }
                     for tool in tools
                 ],
-                "tool_choice": "auto",
+                "tool_choice": (
+                    {"type": "function", "function": {"name": force_tool}} if force_tool else "auto"
+                ),
             }
             if self.settings.llm_base_url == "https://openrouter.ai/api/v1":
                 tool_options["provider"] = {

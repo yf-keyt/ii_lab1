@@ -226,3 +226,16 @@ async def test_openrouter_tool_requests_require_compatible_free_provider(endpoin
         "require_parameters": True,
         "max_price": {"prompt": 0, "completion": 0, "request": 0},
     }
+
+
+async def test_forced_native_function_uses_named_tool_choice(endpoint):
+    state, client = endpoint
+    state["body"] = tool_response([tool_call()])
+    await client.complete_with_tools([], 0.3, (WEATHER,), force_tool="get_weather")
+    assert state["requests"][-1][1]["tool_choice"] == {
+        "type": "function",
+        "function": {"name": "get_weather"},
+    }
+    with pytest.raises(ValueError, match="Forced tool"):
+        await client.complete_with_tools([], 0.3, (WEATHER,), force_tool="missing")
+    assert len(state["requests"]) == 1

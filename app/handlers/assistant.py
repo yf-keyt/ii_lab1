@@ -4,12 +4,15 @@ import asyncpg
 from aiogram import F, Router
 from aiogram.enums import ChatAction
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.types import Message, Update
 from aiogram.utils.chat_action import ChatActionSender
 
+from app.agent import Agent
+from app.agent_audit import RequestOwner
 from app.context import InputTooLong
 from app.dialogue import Dialogue
 from app.formatting import render_answer
+from app.handlers.agent import show_reply
 from app.llm import LLMError
 from app.storage import BusyError, Repository
 from app.translation import TranslationLanguageError, normalize_language
@@ -24,6 +27,7 @@ START_TEXT = (
     "/reset — очистить историю\n"
     "/timezone Europe/Moscow — задать часовой пояс\n"
     "/remind YYYY-MM-DDTHH:MM | текст — подготовить напоминание\n"
+    "/tools — доступные инструменты; /why — последнее решение\n"
     "Сообщения сохраняются в базе и передаются LLM-провайдеру для ответа. "
     "Не отправляйте секреты."
 )
@@ -35,7 +39,7 @@ ERRORS = {
 }
 
 
-def create_router(repository: Repository, dialogue: Dialogue) -> Router:
+def create_router(repository: Repository, dialogue: Dialogue, agent: Agent | None = None) -> Router:
     router = Router(name="assistant")
     router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot, F.text)
 
@@ -121,12 +125,16 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
         await message.answer("Неизвестная команда. Список команд: /start.")
 
     @router.message(F.text)
-    async def text(message: Message) -> None:
+    async def text(message: Message, event_update: Update) -> None:
         if not message.text.strip():
             await message.answer("Отправьте непустое текстовое сообщение.")
             return
 
         async def action(session):
+            if agent:
+                owner = RequestOwner(message.bot.id, message.from_user.id, event_update.update_id)
+                await show_reply(message, await agent.respond(session, owner, message.text))
+                return
             preferences = await session.preferences()
             answer = await dialogue.respond(session, message.text)
             for part in render_answer(answer.text, markdown=preferences.mode != "translate"):

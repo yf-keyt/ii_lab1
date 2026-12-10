@@ -1,0 +1,52 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from mcp import StdioServerParameters
+
+from app import agent_mcp
+from app.agent_mcp import MCPTools, ReadCall
+from app.mcp_client import Catalog, DiscoveryError
+from app.mcp_server import TOOLS
+from app.tool_contracts import ToolDataError
+
+
+async def test_catalog_cache_expires_and_recovers_after_disconnect(monkeypatch, caplog):
+    clock = SimpleNamespace(monotonic=lambda: clock.now, now=10.0)
+    monkeypatch.setattr(agent_mcp, "time", clock)
+    discovery = AsyncMock(
+        side_effect=[
+            Catalog(TOOLS[:1], ()),
+            DiscoveryError("Тестовый сбой соединения."),
+            Catalog(TOOLS[1:], ()),
+        ]
+    )
+    monkeypatch.setattr(agent_mcp, "discover_stdio", discovery)
+    client = MCPTools(StdioServerParameters(command="unused"))
+    assert [tool.name for tool in (await client.catalog()).tools] == ["get_weather"]
+    await client.catalog()
+    assert discovery.await_count == 1
+
+    clock.now += 16
+    with pytest.raises(DiscoveryError):
+        await client.catalog()
+    with pytest.raises(DiscoveryError):
+        await client.catalog()
+    assert "Тестовый сбой соединения" in caplog.text
+    assert discovery.await_count == 2
+    clock.now += 4
+    assert [tool.name for tool in (await client.catalog()).tools] == [
+        "get_schedule",
+        "add_reminder",
+    ]
+
+
+async def test_transport_rejects_writes_and_oversized_batches(monkeypatch):
+    spy = AsyncMock()
+    monkeypatch.setattr(MCPTools, "_read", spy)
+    client = MCPTools(StdioServerParameters(command="unused"))
+    with pytest.raises(ToolDataError, match="Аргументы"):
+        await client.read((ReadCall("add_reminder", {}),))
+    with pytest.raises(ToolDataError, match="Аргументы"):
+        await client.read((ReadCall("get_weather", {}),) * 3)
+    spy.assert_not_awaited()

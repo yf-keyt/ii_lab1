@@ -20,6 +20,8 @@ ErrorCode = Literal[
     "confirmation_denied",
     "confirmation_expired",
     "reminder_unavailable",
+    "mcp_unavailable",
+    "mcp_invalid_result",
 ]
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -39,6 +41,8 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "confirmation_denied": "Это действие недоступно для подтверждения.",
     "confirmation_expired": "Срок подтверждения истёк. Подготовьте напоминание заново.",
     "reminder_unavailable": "Статус записи пока не подтверждён. Повторите подтверждение.",
+    "mcp_unavailable": "Инструменты сейчас недоступны. Попробуйте позже.",
+    "mcp_invalid_result": "Инструмент вернул некорректные данные. Попробуйте позже.",
 }
 
 

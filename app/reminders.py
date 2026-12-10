@@ -61,7 +61,19 @@ class ReminderActions:
     async def prepare(
         self, bot_id: int, update_id: int, owner_id: int, text: str, requested_at: str
     ) -> Proposal:
-        async with self.pool.acquire(timeout=5) as conn, conn.transaction():
+        async with self.pool.acquire(timeout=5) as conn:
+            return await self.prepare_on(conn, bot_id, update_id, owner_id, text, requested_at)
+
+    async def prepare_on(
+        self,
+        conn: asyncpg.Connection,
+        bot_id: int,
+        update_id: int,
+        owner_id: int,
+        text: str,
+        requested_at: str,
+    ) -> Proposal:
+        async with conn.transaction():
             await conn.execute(
                 "INSERT INTO assistant_users (user_id) VALUES ($1) ON CONFLICT DO NOTHING",
                 owner_id,

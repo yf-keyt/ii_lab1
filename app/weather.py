@@ -191,7 +191,9 @@ class Weather:
             raise ToolDataError("weather_invalid_response")
         return data
 
-    async def resolve(self, query: WeatherQuery) -> Place | CityNotFound | AmbiguousCity:
+    async def resolve(
+        self, query: WeatherQuery, *, selected_id: int | None = None
+    ) -> Place | CityNotFound | AmbiguousCity:
         city, *qualifiers = (part.strip() for part in query.city.split(","))
         country, region = (qualifiers + ["", ""])[:2]
         country_code = country.upper() if re.fullmatch(r"[a-zA-Z]{2}", country) else None
@@ -228,6 +230,8 @@ class Weather:
             place for place in candidates.values() if _comparison(place.name) == _comparison(city)
         ]
         matches = exact or list(candidates.values())
+        if selected_id is not None:
+            return next((place for place in matches if place.id == selected_id), CityNotFound())
         if not matches:
             return CityNotFound()
         if len(matches) > 1:
@@ -264,8 +268,10 @@ class Weather:
             observed_at=observed_at.astimezone(UTC),
         )
 
-    async def for_city(self, query: WeatherQuery) -> WeatherCurrent | CityNotFound | AmbiguousCity:
-        place = await self.resolve(query)
+    async def for_city(
+        self, query: WeatherQuery, *, selected_id: int | None = None
+    ) -> WeatherCurrent | CityNotFound | AmbiguousCity:
+        place = await self.resolve(query, selected_id=selected_id)
         if isinstance(place, Place):
             return await self.current(place)
         return place
