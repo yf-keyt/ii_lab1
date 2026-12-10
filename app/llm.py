@@ -4,6 +4,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import aiohttp
 
@@ -26,14 +27,153 @@ class Completion:
     finish_reason: str
 
 
+@dataclass(frozen=True)
+class FunctionTool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolCallCompletion:
+    calls: tuple[ToolCall, ...]
+    text: str | None
+    usage: dict[str, int]
+
+
+def _json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return result
+
+
+def _invalid_constant(_: str) -> None:
+    raise ValueError("Invalid JSON number")
+
+
+def _decode_response(raw: bytearray, allowed: set[str]) -> Completion | ToolCallCompletion:
+    data = json.loads(raw, object_pairs_hook=_json_object, parse_constant=_invalid_constant)
+    choice = data["choices"][0]
+    message = choice["message"]
+    if not isinstance(message, dict):
+        raise ValueError
+    content = message.get("content")
+    if content is not None:
+        if not isinstance(content, str) or "\x00" in content:
+            raise ValueError
+        content.encode("utf-8")
+    usage = data.get("usage")
+    if usage is None:
+        usage = {}
+    if not isinstance(usage, dict):
+        raise ValueError
+    usage = {
+        key: count
+        for key, count in usage.items()
+        if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+        and type(count) is int
+        and count >= 0
+    }
+
+    reason = choice["finish_reason"]
+    calls = message.get("tool_calls")
+    if reason in {"stop", "length"} and (calls is None or calls == []):
+        if not content or not content.strip():
+            raise ValueError
+        return Completion(content, usage, reason)
+    if reason != "tool_calls" or not allowed or not isinstance(calls, list) or not calls:
+        raise ValueError
+
+    parsed = []
+    seen = set()
+    for call in calls:
+        call_id = call["id"]
+        function = call["function"]
+        name = function["name"]
+        if (
+            call["type"] != "function"
+            or not isinstance(call_id, str)
+            or not call_id
+            or not call_id.isascii()
+            or not call_id.isprintable()
+            or any(char.isspace() for char in call_id)
+            or call_id in seen
+            or not isinstance(name, str)
+            or name not in allowed
+            or not isinstance(function["arguments"], str)
+        ):
+            raise ValueError
+        arguments = json.loads(
+            function["arguments"], object_pairs_hook=_json_object, parse_constant=_invalid_constant
+        )
+        if not isinstance(arguments, dict):
+            raise ValueError
+        # Reject decoded lone surrogates and numbers outside finite JSON representation.
+        json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        parsed.append(ToolCall(call_id, name, arguments))
+        seen.add(call_id)
+    return ToolCallCompletion(tuple(parsed), content, usage)
+
+
 class LLMClient:
     def __init__(self, settings: Settings, session: aiohttp.ClientSession):
         self.settings = settings
         self.session = session
 
     async def complete(self, messages: list[dict[str, str]], temperature: float) -> Completion:
+        result = await self._request(messages, temperature, ())
+        if isinstance(result, Completion):
+            return result
+        raise LLMError("invalid")
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float,
+        tools: tuple[FunctionTool, ...],
+    ) -> Completion | ToolCallCompletion:
+        return await self._request(messages, temperature, tools)
+
+    async def _request(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float,
+        tools: tuple[FunctionTool, ...],
+    ) -> Completion | ToolCallCompletion:
         if temperature not in TEMPERATURES:
             raise ValueError("Invalid temperature")
+        allowed = {tool.name for tool in tools}
+        if len(allowed) != len(tools):
+            raise ValueError("Duplicate tool names")
+        tool_options = {}
+        if tools:
+            tool_options = {
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.parameters,
+                        },
+                    }
+                    for tool in tools
+                ],
+                "tool_choice": "auto",
+            }
+            if self.settings.llm_base_url == "https://openrouter.ai/api/v1":
+                tool_options["provider"] = {
+                    "require_parameters": True,
+                    "max_price": {"prompt": 0, "completion": 0, "request": 0},
+                }
         request_id = uuid.uuid4().hex
         started = time.monotonic()
         status = "error"
@@ -48,6 +188,7 @@ class LLMClient:
                     "temperature": temperature,
                     "max_tokens": self.settings.llm_max_output_tokens,
                     "stream": False,
+                    **tool_options,
                     **(
                         {"reasoning": {"enabled": False}}
                         if self.settings.llm_reasoning_effort == "none"
@@ -70,31 +211,11 @@ class LLMClient:
                     if len(raw) > 262144:
                         raise LLMError("invalid")
                 try:
-                    data = json.loads(raw)
-                    choice = data["choices"][0]
-                    text = choice["message"]["content"]
-                    reason = choice["finish_reason"]
-                    if not isinstance(text, str) or not text.strip():
-                        raise ValueError
-                    if reason not in {"stop", "length"}:
-                        raise ValueError
-                    # Telegram rejects NUL and lone surrogates.
-                    text.encode("utf-8")
-                    if "\x00" in text:
-                        raise ValueError
-                    usage = data.get("usage") or {}
-                    if not isinstance(usage, dict):
-                        raise ValueError
-                    usage = {
-                        key: count
-                        for key, count in usage.items()
-                        if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
-                        and type(count) is int
-                        and count >= 0
-                    }
-                except (ValueError, KeyError, IndexError, TypeError):
+                    result = _decode_response(raw, allowed)
+                except (ValueError, KeyError, IndexError, TypeError, RecursionError):
                     raise LLMError("invalid") from None
                 status = "success"
+                usage = result.usage
                 logger.info(
                     "llm_usage request=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
                     request_id,
@@ -102,7 +223,7 @@ class LLMClient:
                     usage.get("completion_tokens"),
                     usage.get("total_tokens"),
                 )
-                return Completion(text, usage, reason)
+                return result
         except TimeoutError:
             status = "timeout"
             raise LLMError("timeout") from None

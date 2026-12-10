@@ -5,7 +5,7 @@ import pytest
 from aiohttp import ClientSession, web
 
 from app.config import Settings
-from app.llm import LLMClient, LLMError
+from app.llm import Completion, FunctionTool, LLMClient, LLMError, ToolCall, ToolCallCompletion
 
 
 @pytest.fixture
@@ -121,3 +121,108 @@ async def test_response_size_bounded(endpoint):
     state["body"] = {"choices": [{"message": {"content": "x" * 300000}, "finish_reason": "stop"}]}
     with pytest.raises(LLMError, match="invalid"):
         await client.complete([], 0.3)
+
+
+WEATHER = FunctionTool("get_weather", "Текущая погода", {"type": "object"})
+
+
+def tool_call(arguments='{"city":"Казань"}', *, call_id="call_1", name="get_weather"):
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
+def tool_response(calls, *, finish_reason="tool_calls"):
+    return {
+        "choices": [
+            {"message": {"content": None, "tool_calls": calls}, "finish_reason": finish_reason}
+        ],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 3},
+    }
+
+
+async def test_native_tool_calls_can_return_no_text_and_keep_ids_and_order(endpoint):
+    state, client = endpoint
+    state["body"] = tool_response([tool_call(), tool_call('{"city":"Омск"}', call_id="call_2")])
+    answer = await client.complete_with_tools([], 0.3, (WEATHER,))
+    assert answer == ToolCallCompletion(
+        (
+            ToolCall("call_1", "get_weather", {"city": "Казань"}),
+            ToolCall("call_2", "get_weather", {"city": "Омск"}),
+        ),
+        None,
+        {"prompt_tokens": 2, "completion_tokens": 3},
+    )
+    payload = state["requests"][0][1]
+    assert payload["tool_choice"] == "auto"
+    assert payload["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Текущая погода",
+                "parameters": {"type": "object"},
+            },
+        }
+    ]
+    assert "provider" not in payload
+    with pytest.raises(LLMError, match="invalid"):
+        await client.complete([], 0.3)
+
+
+async def test_tool_enabled_request_can_return_an_ordinary_answer(endpoint):
+    state, client = endpoint
+    assert isinstance(await client.complete_with_tools([], 0.3, (WEATHER,)), Completion)
+    assert isinstance(await client.complete_with_tools([], 0.3, ()), Completion)
+    assert "tools" not in state["requests"][-1][1]
+    with pytest.raises(ValueError, match="Duplicate tool names"):
+        await client.complete_with_tools([], 0.3, (WEATHER, WEATHER))
+    assert len(state["requests"]) == 2
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [],
+        [tool_call("{")],
+        [tool_call("[]")],
+        [tool_call('{"city":"а","city":"б"}')],
+        [tool_call('{"value":NaN}')],
+        [tool_call('{"value":1e9999}')],
+        [tool_call('{"value":"\\ud800"}')],
+        [tool_call(name="unknown")],
+        [tool_call(call_id="with space")],
+        [tool_call(), tool_call()],
+    ],
+)
+async def test_invalid_tool_calls_are_rejected_without_leaking_arguments(endpoint, calls):
+    state, client = endpoint
+    state["body"] = tool_response(calls)
+    with pytest.raises(LLMError, match="^invalid$"):
+        await client.complete_with_tools([], 0.3, (WEATHER,))
+
+
+@pytest.mark.parametrize("reason", ["stop", "length"])
+async def test_rejects_calls_without_complete_tool_finish_reason(endpoint, reason):
+    state, client = endpoint
+    state["body"] = tool_response([tool_call()], finish_reason=reason)
+    state["body"]["choices"][0]["message"]["content"] = "Частичный текст"
+    with pytest.raises(LLMError, match="invalid"):
+        await client.complete_with_tools([], 0.3, (WEATHER,))
+
+
+async def test_openrouter_tool_requests_require_compatible_free_provider(endpoint, monkeypatch):
+    state, client = endpoint
+    post = client.session.post
+    local_url = client.settings.llm_base_url
+    client.settings = replace(client.settings, llm_base_url="https://openrouter.ai/api/v1")
+    monkeypatch.setattr(
+        client.session, "post", lambda _, **kwargs: post(local_url + "/chat/completions", **kwargs)
+    )
+    await client.complete_with_tools([], 0.3, (WEATHER,))
+    assert state["requests"][-1][1]["provider"] == {
+        "require_parameters": True,
+        "max_price": {"prompt": 0, "completion": 0, "request": 0},
+    }

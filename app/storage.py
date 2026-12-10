@@ -1,12 +1,12 @@
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from pathlib import Path
 
 import asyncpg
 
 from app.config import Settings
 from app.context import Turn, estimate_tokens
 from app.llm import TEMPERATURES
+from app.migrate import migrate
 from app.prompts import PROMPTS
 from app.translation import normalize_language
 
@@ -118,13 +118,7 @@ class Repository:
         self.settings = settings
 
     async def initialize(self) -> None:
-        schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-        async with self.pool.acquire(timeout=5) as connection, connection.transaction():
-            await connection.execute("SELECT pg_advisory_xact_lock(-901201)")
-            await connection.execute(schema)
-            versions = await connection.fetch("SELECT version FROM lab_schema_version")
-            if {row["version"] for row in versions} != {2}:
-                raise RuntimeError("Unsupported database schema version")
+        await migrate(self.pool)
 
     @asynccontextmanager
     async def session(self, user_id: int):

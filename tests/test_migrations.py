@@ -1,0 +1,120 @@
+"""Run migrations through the real repository and an isolated PostgreSQL container."""
+
+import asyncio
+import os
+from dataclasses import replace
+
+import asyncpg
+import pytest
+from test_integration import database as database
+
+from app import migrate
+from app.context import Turn
+from app.db import create_pool
+from app.storage import Preferences, Repository
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.environ.get("RUN_INTEGRATION") != "1", reason="Требуется PostgreSQL Docker"
+    ),
+]
+
+
+async def test_empty_database_and_concurrent_startup(database):
+    settings, *_ = database
+    async with await create_pool(settings) as first, await create_pool(settings) as second:
+        await asyncio.gather(
+            Repository(first, settings).initialize(), Repository(second, settings).initialize()
+        )
+        expected = [(m.version, m.checksum) for m in migrate._load_migrations()]
+        query = "SELECT version, checksum FROM schema_migrations ORDER BY version"
+        assert [tuple(row) for row in await second.fetch(query)] == expected
+        await Repository(first, settings).initialize()
+        assert [tuple(row) for row in await second.fetch(query)] == expected
+        async with Repository(first, settings).session(42) as user:
+            assert await user.preferences() == Preferences("study", 0.3)
+        assert (
+            await first.fetchval("SELECT timezone FROM assistant_users WHERE user_id = 42") is None
+        )
+
+
+async def test_adopt_lab1_v2_without_changing_users_or_history(database):
+    settings, *_ = database
+    async with await create_pool(settings) as pool:
+        for step in migrate._load_migrations()[:2]:
+            await pool.execute(step.sql)
+        await pool.execute(
+            """
+            CREATE TABLE lab_schema_version (version integer PRIMARY KEY);
+            INSERT INTO lab_schema_version VALUES (2);
+            INSERT INTO assistant_users (user_id, mode, temperature, translation_language)
+                VALUES (41, 'translate', 0.7, 'немецкий'), (42, 'review', 1.0, NULL);
+            INSERT INTO assistant_turns (user_id, user_text, assistant_text)
+                VALUES (41, 'Раз', 'Один'), (42, 'Код', 'Пример'), (41, 'Два', 'Двое');
+            """
+        )
+        repository = Repository(pool, settings)
+        await repository.initialize()
+        async with repository.session(41) as user:
+            assert await user.preferences() == Preferences("translate", 0.7, "немецкий")
+            assert await user.history() == [Turn("Раз", "Один"), Turn("Два", "Двое")]
+        async with repository.session(42) as user:
+            assert await user.preferences() == Preferences("review", 1.0)
+            assert await user.history() == [Turn("Код", "Пример")]
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 3
+
+
+async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(database, monkeypatch):
+    settings, *_ = database
+    original = migrate._load_migrations()
+    broken = replace(original[2], sql=original[2].sql + "\nSELECT missing_sql_function();")
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "_load_migrations", lambda: (*original[:2], broken))
+            with pytest.raises(asyncpg.UndefinedFunctionError):
+                await repository.initialize()
+        assert await pool.fetchval("SELECT to_regclass('schema_migrations')") is None
+        assert await pool.fetchval("SELECT to_regclass('assistant_users')") is None
+        await repository.initialize()
+        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 3
+
+
+async def test_unknown_legacy_version_and_invalid_ledger_refuse_startup(database):
+    settings, *_ = database
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        await pool.execute(
+            "CREATE TABLE lab_schema_version (version integer PRIMARY KEY); "
+            "INSERT INTO lab_schema_version VALUES (99)"
+        )
+        with pytest.raises(migrate.MigrationError, match="Неизвестная версия"):
+            await repository.initialize()
+        assert await pool.fetchval("SELECT to_regclass('assistant_users')") is None
+        await pool.execute("UPDATE lab_schema_version SET version = 2")
+        with pytest.raises(migrate.MigrationError, match="не соответствует"):
+            await repository.initialize()
+        assert await pool.fetchval("SELECT to_regclass('schema_migrations')") is None
+        await pool.execute("DROP TABLE lab_schema_version")
+        await pool.execute("CREATE TABLE assistant_users (user_id bigint PRIMARY KEY)")
+        with pytest.raises(migrate.MigrationError, match="без записи о версии"):
+            await repository.initialize()
+        await pool.execute("DROP TABLE assistant_users")
+        await repository.initialize()
+        for change in (
+            "UPDATE schema_migrations SET checksum = repeat('0', 64) WHERE version = 2",
+            "DELETE FROM schema_migrations WHERE version = 2",
+            "INSERT INTO schema_migrations (version, checksum) VALUES (99, repeat('0', 64))",
+        ):
+            await pool.execute(change)
+            with pytest.raises(migrate.MigrationError, match="контрольные суммы"):
+                await repository.initialize()
+            await pool.execute("DELETE FROM schema_migrations WHERE version IN (2, 99)")
+            migration = migrate._load_migrations()[1]
+            await pool.execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)",
+                migration.version,
+                migration.checksum,
+            )
+        await repository.initialize()
