@@ -104,13 +104,13 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
             if argument is not None:
                 await session.set_temperature(choices[argument])
             preferences = await session.preferences()
-            await message.answer(
+            summary = (
                 f"Режим: /{preferences.mode}\nМодель: {dialogue.settings.llm_model}\n"
-                f"temperature: {preferences.temperature:.1f}",
-                parse_mode=None,
+                f"temperature: {preferences.temperature:.1f}"
             )
-            if preferences.translation_language:
-                await message.answer(f"Язык перевода: {preferences.translation_language}.")
+            if preferences.mode == "translate" and preferences.translation_language:
+                summary += f"\nЯзык перевода: {preferences.translation_language}."
+            await message.answer(summary, parse_mode=None)
 
         await handle(message, action)
 

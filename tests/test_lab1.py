@@ -172,6 +172,28 @@ async def test_settings_rejects_bad_values_before_api(harness, argument):
     assert not repository.users
 
 
+async def test_settings_displays_saved_language_only_in_translation_mode(harness):
+    send, _, client, settings = harness
+    await send("/translate en")
+    await send("/review")
+    await send("/settings 0.7")
+    await send("/reset")
+
+    assert await send("/settings") == [
+        f"Режим: /review\nМодель: {settings.llm_model}\ntemperature: 0.7"
+    ]
+    await send("/study")
+    assert await send("/settings") == [
+        f"Режим: /study\nМодель: {settings.llm_model}\ntemperature: 0.7"
+    ]
+    await send("/translate")
+    assert await send("/settings") == [
+        f"Режим: /translate\nМодель: {settings.llm_model}\ntemperature: 0.7\n"
+        "Язык перевода: английский."
+    ]
+    client.complete.assert_not_awaited()
+
+
 @pytest.mark.parametrize("value", ["0.0", "0.3", "0.7", "1.0"])
 async def test_settings_accepts_all_required_values(harness, value):
     send, repository, _, _ = harness
