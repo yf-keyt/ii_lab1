@@ -1,0 +1,624 @@
+{
+  "conditions": {
+    "dataset_sha256": "3a1e058d8f5c467eb84ac775f886b148b14a74c326015ebda9d175e26fb39236",
+    "source_sha256": {
+      "app/supervisor.py": "8ecb58bf21e20e88dbcdfcd7fdd54af9c732d876fc6a37ec3d30c0ec41054e8e",
+      "app/agent_contracts.py": "f26b5b47a9a28e5408f50e40481cb01e57c1e4af0136400a1beec9dca7e86ee9",
+      "app/llm.py": "73449c1c1d5a7ac45ff8a1c712c108f3167a398cc7250912d75700fefd7163ce",
+      "app/agent.py": "4eff11e75052801ffcf465ae2d6bd2b2a3db68e1507ae52637dba37c217111c7",
+      "app/specialists.py": "f9a8dce76642cf13fd80acca2aa2661d4d1a50af9b0cf64d53394d9d3cae48a3",
+      "app/model_output.py": "ccfda3b357fcc2bc3fb07f148f11b29f52e0cb108b17ba51572563e000c8429c",
+      "app/prompts.py": "5efa4d3546a08384f3f305d5698272d22932513c9c8b9d91c2bc4be1cde17471"
+    },
+    "mode": "full",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "reasoning_effort": "none",
+    "temperature": 0.3,
+    "max_output_tokens": 1024,
+    "confidence_threshold": 0.6,
+    "now": "2026-10-12T09:00:00+03:00",
+    "timezone": "Europe/Moscow",
+    "city": "Санкт-Петербург, Россия"
+  },
+  "recorded": 15,
+  "total": 15,
+  "correct": 14,
+  "cases": {
+    "schedule_1": {
+      "status": "complete",
+      "expected_target": "schedule",
+      "proposed_target": "schedule",
+      "actual_target": "schedule",
+      "confidence": 0.9,
+      "route_reason": "schedule",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_schedule"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 8.292,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 667,
+            "completion_tokens": 22,
+            "total_tokens": 689
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1158,
+            "completion_tokens": 34,
+            "total_tokens": 1192
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 205,
+            "completion_tokens": 6,
+            "total_tokens": 211
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "schedule_2": {
+      "status": "complete",
+      "expected_target": "schedule",
+      "proposed_target": "schedule",
+      "actual_target": "schedule",
+      "confidence": 0.95,
+      "route_reason": "schedule",
+      "route_correct": true,
+      "action": "prepare",
+      "action_reason": "confirmation",
+      "tools": [],
+      "resources": [],
+      "reminder_prepared": true,
+      "duration_seconds": 10.578,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 678,
+            "completion_tokens": 24,
+            "total_tokens": 702
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1169,
+            "completion_tokens": 68,
+            "total_tokens": 1237
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "schedule_3": {
+      "status": "complete",
+      "expected_target": "schedule",
+      "proposed_target": "schedule",
+      "actual_target": "schedule",
+      "confidence": 0.9,
+      "route_reason": "schedule",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_schedule"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 7.262,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 665,
+            "completion_tokens": 22,
+            "total_tokens": 687
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1156,
+            "completion_tokens": 34,
+            "total_tokens": 1190
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 206,
+            "completion_tokens": 6,
+            "total_tokens": 212
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "schedule_4": {
+      "status": "complete",
+      "expected_target": "schedule",
+      "proposed_target": "schedule",
+      "actual_target": "schedule",
+      "confidence": 0.95,
+      "route_reason": "week",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [],
+      "resources": [
+        "schedule://current-week"
+      ],
+      "reminder_prepared": false,
+      "duration_seconds": 3.656,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 671,
+            "completion_tokens": 23,
+            "total_tokens": 694
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "knowledge_1": {
+      "status": "complete",
+      "expected_target": "knowledge",
+      "proposed_target": "knowledge",
+      "actual_target": "knowledge",
+      "confidence": 0.95,
+      "route_reason": "materials",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "search_materials"
+      ],
+      "resources": [
+        "materials://catalog"
+      ],
+      "reminder_prepared": false,
+      "duration_seconds": 6.536,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 670,
+            "completion_tokens": 24,
+            "total_tokens": 694
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 866,
+            "completion_tokens": 16,
+            "total_tokens": 882
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "knowledge_2": {
+      "status": "complete",
+      "expected_target": "knowledge",
+      "proposed_target": "knowledge",
+      "actual_target": "knowledge",
+      "confidence": 0.95,
+      "route_reason": "materials",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "search_materials"
+      ],
+      "resources": [
+        "materials://catalog"
+      ],
+      "reminder_prepared": false,
+      "duration_seconds": 7.475,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 674,
+            "completion_tokens": 24,
+            "total_tokens": 698
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 870,
+            "completion_tokens": 20,
+            "total_tokens": 890
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "knowledge_3": {
+      "status": "complete",
+      "expected_target": "knowledge",
+      "proposed_target": "knowledge",
+      "actual_target": "knowledge",
+      "confidence": 0.9,
+      "route_reason": "materials",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "search_materials"
+      ],
+      "resources": [
+        "materials://catalog"
+      ],
+      "reminder_prepared": false,
+      "duration_seconds": 6.188,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 676,
+            "completion_tokens": 23,
+            "total_tokens": 699
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 872,
+            "completion_tokens": 18,
+            "total_tokens": 890
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "knowledge_4": {
+      "status": "complete",
+      "expected_target": "knowledge",
+      "proposed_target": "knowledge",
+      "actual_target": "knowledge",
+      "confidence": 0.9,
+      "route_reason": "materials",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "search_materials"
+      ],
+      "resources": [
+        "materials://catalog"
+      ],
+      "reminder_prepared": false,
+      "duration_seconds": 5.9,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 678,
+            "completion_tokens": 23,
+            "total_tokens": 701
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 874,
+            "completion_tokens": 20,
+            "total_tokens": 894
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "lifestyle_1": {
+      "status": "complete",
+      "expected_target": "lifestyle",
+      "proposed_target": "lifestyle",
+      "actual_target": "lifestyle",
+      "confidence": 0.95,
+      "route_reason": "weather",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_weather"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 13.051,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 668,
+            "completion_tokens": 26,
+            "total_tokens": 694
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1049,
+            "completion_tokens": 30,
+            "total_tokens": 1079
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": "invalid",
+          "usage": null
+        }
+      ],
+      "previous_attempts": []
+    },
+    "lifestyle_2": {
+      "status": "complete",
+      "expected_target": "lifestyle",
+      "proposed_target": "lifestyle",
+      "actual_target": "lifestyle",
+      "confidence": 0.95,
+      "route_reason": "weather",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_weather"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 10.489,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 669,
+            "completion_tokens": 25,
+            "total_tokens": 694
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1050,
+            "completion_tokens": 30,
+            "total_tokens": 1080
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": "invalid",
+          "usage": null
+        }
+      ],
+      "previous_attempts": []
+    },
+    "lifestyle_3": {
+      "status": "complete",
+      "expected_target": "lifestyle",
+      "proposed_target": "lifestyle",
+      "actual_target": "lifestyle",
+      "confidence": 0.95,
+      "route_reason": "weather",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_weather"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 8.784,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 665,
+            "completion_tokens": 26,
+            "total_tokens": 691
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1046,
+            "completion_tokens": 30,
+            "total_tokens": 1076
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 229,
+            "completion_tokens": 6,
+            "total_tokens": 235
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "lifestyle_4": {
+      "status": "complete",
+      "expected_target": "lifestyle",
+      "proposed_target": "lifestyle",
+      "actual_target": "lifestyle",
+      "confidence": 0.95,
+      "route_reason": "weather",
+      "route_correct": true,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_weather"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 9.095,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 671,
+            "completion_tokens": 26,
+            "total_tokens": 697
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1052,
+            "completion_tokens": 30,
+            "total_tokens": 1082
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 229,
+            "completion_tokens": 6,
+            "total_tokens": 235
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "clarify_1": {
+      "status": "complete",
+      "expected_target": "clarify",
+      "proposed_target": "lifestyle",
+      "actual_target": "lifestyle",
+      "confidence": 0.9,
+      "route_reason": "weather",
+      "route_correct": false,
+      "action": "read",
+      "action_reason": "facts",
+      "tools": [
+        "get_weather"
+      ],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 10.268,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 670,
+            "completion_tokens": 25,
+            "total_tokens": 695
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 1051,
+            "completion_tokens": 30,
+            "total_tokens": 1081
+          }
+        },
+        {
+          "stage": "specialist",
+          "error": "invalid",
+          "usage": null
+        }
+      ],
+      "previous_attempts": []
+    },
+    "clarify_2": {
+      "status": "complete",
+      "expected_target": "clarify",
+      "proposed_target": "clarify",
+      "actual_target": "clarify",
+      "confidence": 0.9,
+      "route_reason": "ambiguous",
+      "route_correct": true,
+      "action": "clarify",
+      "action_reason": "missing",
+      "tools": [],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 5.058,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 667,
+            "completion_tokens": 25,
+            "total_tokens": 692
+          }
+        }
+      ],
+      "previous_attempts": []
+    },
+    "clarify_3": {
+      "status": "complete",
+      "expected_target": "clarify",
+      "proposed_target": "clarify",
+      "actual_target": "clarify",
+      "confidence": 0.9,
+      "route_reason": "ambiguous",
+      "route_correct": true,
+      "action": "clarify",
+      "action_reason": "missing",
+      "tools": [],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 1.455,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 670,
+            "completion_tokens": 25,
+            "total_tokens": 695
+          }
+        }
+      ],
+      "previous_attempts": []
+    }
+  }
+}

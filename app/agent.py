@@ -31,6 +31,7 @@ from app.dialogue import Dialogue
 from app.llm import Completion, FunctionTool, LLMError, ToolCall, ToolCallCompletion
 from app.mcp_client import DiscoveryError
 from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
+from app.model_output import validate_public_text
 from app.prompts import PROMPTS
 from app.reminder_time import zone_for
 from app.reminders import ReminderActions
@@ -106,17 +107,9 @@ RECOVERY_PROMPT = (
 
 
 def _safe_content(value: str, system_prompt: str) -> str:
-    if (
-        not value.strip()
-        or "\x00" in value
-        or any(prompt in value for prompt in (*PROMPTS.values(), ROUTING_RULES, system_prompt))
-    ):
-        raise LLMError("invalid")
-    try:
-        value.encode("utf-8")
-    except UnicodeError:
-        raise LLMError("invalid") from None
-    return value
+    return validate_public_text(
+        value, *PROMPTS.values(), ROUTING_RULES, RECOVERY_PROMPT, system_prompt
+    )
 
 
 class Agent:

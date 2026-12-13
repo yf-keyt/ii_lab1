@@ -1,0 +1,51 @@
+{
+  "conditions": {
+    "dataset_sha256": "3a1e058d8f5c467eb84ac775f886b148b14a74c326015ebda9d175e26fb39236",
+    "source_sha256": {
+      "app/supervisor.py": "4188da9d16dc2ef8619432e0f8e3d3614b5b1b7bd64a9bc79318149060b8e776",
+      "app/agent_contracts.py": "f26b5b47a9a28e5408f50e40481cb01e57c1e4af0136400a1beec9dca7e86ee9",
+      "app/llm.py": "73449c1c1d5a7ac45ff8a1c712c108f3167a398cc7250912d75700fefd7163ce"
+    },
+    "mode": "routes_only",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "reasoning_effort": "none",
+    "temperature": 0.3,
+    "max_output_tokens": 1024,
+    "confidence_threshold": 0.6,
+    "now": "2026-10-12T09:00:00+03:00",
+    "timezone": "Europe/Moscow",
+    "city": "Санкт-Петербург, Россия"
+  },
+  "recorded": 1,
+  "total": 15,
+  "correct": 1,
+  "cases": {
+    "clarify_1": {
+      "status": "complete",
+      "expected_target": "clarify",
+      "proposed_target": "clarify",
+      "actual_target": "clarify",
+      "confidence": 0.9,
+      "route_reason": "ambiguous",
+      "route_correct": true,
+      "action": null,
+      "action_reason": null,
+      "tools": [],
+      "resources": [],
+      "reminder_prepared": false,
+      "duration_seconds": 2.757,
+      "model_calls": [
+        {
+          "stage": "router",
+          "error": null,
+          "usage": {
+            "prompt_tokens": 736,
+            "completion_tokens": 24,
+            "total_tokens": 760
+          }
+        }
+      ],
+      "previous_attempts": []
+    }
+  }
+}

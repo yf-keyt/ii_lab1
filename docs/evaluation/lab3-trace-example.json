@@ -1,0 +1,14 @@
+{
+  "fixture": "test_trace_telegram_is_owner_scoped_and_filters_provider_and_dialogue_data",
+  "transport": "Telegram and LLM fixtures, real PostgreSQL and MCP stdio",
+  "operation": "read schedule://current-week",
+  "spans": [
+    {"position": 0, "parent_position": null, "component": "assistant", "operation": "request", "duration_ms": 1848, "status": "success", "input_tokens": null, "output_tokens": null},
+    {"position": 1, "parent_position": 0, "component": "supervisor", "operation": "route", "duration_ms": 3, "status": "success", "input_tokens": null, "output_tokens": null},
+    {"position": 2, "parent_position": 1, "component": "router", "operation": "classify", "duration_ms": 2, "status": "success", "input_tokens": null, "output_tokens": null},
+    {"position": 3, "parent_position": 2, "component": "llm", "operation": "complete", "duration_ms": 2, "status": "success", "input_tokens": 0, "output_tokens": null},
+    {"position": 4, "parent_position": 0, "component": "schedule", "operation": "answer", "duration_ms": 1841, "status": "success", "input_tokens": null, "output_tokens": null},
+    {"position": 5, "parent_position": 4, "component": "mcp", "operation": "discover", "duration_ms": 1595, "status": "success", "input_tokens": null, "output_tokens": null},
+    {"position": 6, "parent_position": 4, "component": "mcp", "operation": "read_resource", "duration_ms": 2, "status": "success", "input_tokens": null, "output_tokens": null}
+  ]
+}

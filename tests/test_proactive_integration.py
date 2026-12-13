@@ -265,6 +265,22 @@ async def test_trace_telegram_is_owner_scoped_and_filters_provider_and_dialogue_
                 0,
                 None,
             )
+            if os.environ.get("LAB3_TRACE_EXAMPLE") == "1":
+                positions = {row["span_id"]: row["position"] for row in rows}
+                evidence = [
+                    {
+                        "position": row["position"],
+                        "parent_position": positions.get(row["parent_span_id"]),
+                        "component": row["component"],
+                        "operation": row["operation"],
+                        "duration_ms": row["duration_ms"],
+                        "status": row["status"],
+                        "input_tokens": row["input_tokens"],
+                        "output_tokens": row["output_tokens"],
+                    }
+                    for row in rows
+                ]
+                print("TRACE_EVIDENCE", json.dumps(evidence, ensure_ascii=False))
             identifier = by_name["assistant", "request"]["trace_id"]
             assert isinstance(identifier, UUID)
             pretty = "\n".join(await telegram.text("/trace last"))

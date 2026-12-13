@@ -1,6 +1,7 @@
 from app.config import Settings
 from app.context import build_context
 from app.llm import Completion, LLMClient
+from app.model_output import validate_public_text
 from app.prompts import PROMPTS
 from app.storage import UserSession
 from app.translation import translation_request
@@ -26,5 +27,6 @@ class Dialogue:
             self.settings.history_max_tokens,
         )
         answer = await self.client.complete(messages, preferences.temperature)
+        validate_public_text(answer.text, *PROMPTS.values())
         await session.save_turn(text, answer.text)
         return answer
