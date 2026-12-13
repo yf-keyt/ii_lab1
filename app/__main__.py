@@ -9,6 +9,7 @@ from app.agent import Agent
 from app.agent_mcp import MCPTools, server_parameters
 from app.config import ConfigError, Settings
 from app.db import create_pool
+from app.delivery import STOP_TIMEOUT, ReminderDelivery
 from app.dialogue import Dialogue
 from app.handlers.agent import create_agent_router
 from app.handlers.assistant import create_router
@@ -21,6 +22,7 @@ from app.llm import LLMClient
 from app.logging_setup import configure_logging
 from app.mcp_client import DiscoveryError
 from app.notifications import Notifications
+from app.outbound import OutboundQueue
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
@@ -49,6 +51,8 @@ async def run(settings: Settings) -> None:
     llm_session = None
     tracker = TaskTracker()
     trace_cleanup = None
+    delivery = None
+    delivery_task = None
     try:
         state.pool = await create_pool(settings)
         logger.info("PostgreSQL подключён: SELECT 1 выполнен.")
@@ -93,6 +97,8 @@ async def run(settings: Settings) -> None:
         dispatcher.include_router(create_router(repository, dialogue, agent))
         runner = await start_health_server(state, settings.health_port)
         trace_cleanup = asyncio.create_task(cleanup_history(traces, notifications))
+        delivery = ReminderDelivery(OutboundQueue(state.pool, bot.id), bot)
+        delivery_task = asyncio.create_task(delivery.run())
         state.polling_task = asyncio.create_task(
             dispatcher.start_polling(
                 bot,
@@ -103,9 +109,15 @@ async def run(settings: Settings) -> None:
             )
         )
         state.initialized = True
-        await state.polling_task
+        completed, _ = await asyncio.wait(
+            (state.polling_task, delivery_task), return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in completed:
+            task.result()
     finally:
         state.initialized = False
+        if delivery is not None:
+            delivery.stop()
         if state.polling_task and not state.polling_task.done():
             state.polling_task.cancel()
             await asyncio.gather(state.polling_task, return_exceptions=True)
@@ -113,6 +125,11 @@ async def run(settings: Settings) -> None:
         if trace_cleanup:
             trace_cleanup.cancel()
             await asyncio.gather(trace_cleanup, return_exceptions=True)
+        if delivery_task:
+            done, _ = await asyncio.wait((delivery_task,), timeout=STOP_TIMEOUT)
+            if not done:
+                delivery_task.cancel()
+            await asyncio.gather(delivery_task, return_exceptions=True)
         if runner:
             await runner.cleanup()
         await bot.session.close()

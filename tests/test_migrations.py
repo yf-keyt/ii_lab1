@@ -62,7 +62,7 @@ async def test_adopt_lab1_v2_without_changing_users_or_history(database):
         async with repository.session(42) as user:
             assert await user.preferences() == Preferences("review", 1.0)
             assert await user.history() == [Turn("Код", "Пример")]
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 7
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 8
 
 
 async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(database, monkeypatch):
@@ -78,7 +78,7 @@ async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(data
         assert await pool.fetchval("SELECT to_regclass('schema_migrations')") is None
         assert await pool.fetchval("SELECT to_regclass('assistant_users')") is None
         await repository.initialize()
-        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 7
+        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 8
 
 
 async def test_unknown_legacy_version_and_invalid_ledger_refuse_startup(database):
@@ -137,7 +137,7 @@ async def test_upgrade_v3_preserves_timezone_and_existing_dialogue(database, mon
             """
         )
         await repository.initialize()
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 7
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 8
         assert await pool.fetchval("SELECT timezone FROM assistant_users WHERE user_id = 41") == (
             "Europe/Berlin"
         )
