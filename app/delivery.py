@@ -16,6 +16,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import LinkPreviewOptions, Message
 
+from app.briefing import DailyBriefing
 from app.outbound import SEND_TIMEOUT, DeliveryResult, Dispatch, OutboundQueue
 from app.reminder_time import local_label
 from app.tool_contracts import ToolDataError
@@ -27,10 +28,11 @@ STOP_TIMEOUT = 15
 DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 
 
-class ReminderDelivery:
-    def __init__(self, queue: OutboundQueue, bot: Bot):
+class NotificationDelivery:
+    def __init__(self, queue: OutboundQueue, bot: Bot, briefing: DailyBriefing | None = None):
         self.queue = queue
         self.bot = bot
+        self.briefing = briefing
         self.owner = uuid4()
         self.stopped = asyncio.Event()
 
@@ -52,6 +54,9 @@ class ReminderDelivery:
 
     async def tick(self) -> int:
         await self.queue.enqueue()
+        if self.briefing is not None:
+            await self.queue.enqueue_briefings()
+            await self.queue.cancel_stale_briefings()
         await self.queue.recover()
         processed = 0
         for _ in range(SEND_BATCH):
@@ -61,8 +66,18 @@ class ReminderDelivery:
             if lease is None:
                 break
             processed += 1
+            briefing_text = None
+            if lease.kind == "briefing":
+                seed = await self.queue.prepare_briefing(lease)
+                if seed is None or self.briefing is None:
+                    continue
+                briefing_text = await self.briefing.build(seed)
             began = time.monotonic()
-            dispatch = await self.queue.authorize(lease)
+            dispatch = (
+                await self.queue.authorize_briefing(lease, briefing_text)
+                if briefing_text is not None
+                else await self.queue.authorize(lease)
+            )
             if dispatch is None:
                 continue
             if time.monotonic() - began >= dispatch.lease_budget_seconds:
@@ -84,12 +99,14 @@ class ReminderDelivery:
         return processed
 
     async def _send(self, dispatch: Dispatch) -> DeliveryResult:
-        try:
-            local = local_label(dispatch.due_at, dispatch.timezone)
-        except (ToolDataError, ValueError, OverflowError):
-            return DeliveryResult("permanent", "invalid_reminder")
-        heading = "Напоминание с опозданием" if dispatch.late else "Напоминание"
-        text = f"{heading}\n{dispatch.text}\nЗапланировано: {local}"
+        text = dispatch.text
+        if dispatch.kind == "reminder":
+            try:
+                local = local_label(dispatch.due_at, dispatch.timezone)
+            except (ToolDataError, ValueError, OverflowError):
+                return DeliveryResult("permanent", "invalid_reminder")
+            heading = "Напоминание с опозданием" if dispatch.late else "Напоминание"
+            text = f"{heading}\n{text}\nЗапланировано: {local}"
         try:
             async with asyncio.timeout(SEND_TIMEOUT):
                 message = await self.bot.send_message(

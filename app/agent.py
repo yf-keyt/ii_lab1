@@ -397,6 +397,10 @@ class Agent:
                 value = adapter.validate_json(result_json)
                 if result.is_error != isinstance(value, ToolFailure):
                     raise ToolDataError("mcp_invalid_result")
+                if request.name == "get_schedule" and not isinstance(
+                    value, (DailySchedule, ToolFailure)
+                ):
+                    raise ToolDataError("mcp_invalid_result")
                 if isinstance(value, DailySchedule) and value.date != request.arguments["date"]:
                     raise ToolDataError("mcp_invalid_result")
                 if (

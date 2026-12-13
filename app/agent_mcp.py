@@ -14,11 +14,19 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import MCPError
 
-from app.access_policy import Access, require_read, require_resource, require_tool
+from app.access_policy import (
+    Access,
+    Component,
+    Intent,
+    require_read,
+    require_resource,
+    require_tool,
+)
 from app.config import Settings
 from app.mcp_client import Catalog, DiscoveryError, _discover, discover_stdio
 from app.tool_contracts import ToolDataError
 from app.tracing import span
+from app.weather import ConfirmedPlace
 
 AGENT_TOOLS = {"get_weather", "get_schedule", "add_reminder", "search_materials"}
 MAX_TOOL_CALLS = 2
@@ -46,6 +54,33 @@ class ReadCall:
     name: str
     arguments: dict
     selected_place: int | None = None
+    schedule_zone: str | None = None
+    confirmed_place: ConfirmedPlace | None = None
+
+    def metadata(self, access: Access) -> dict | None:
+        if (
+            sum(
+                item is not None
+                for item in (self.schedule_zone, self.confirmed_place, self.selected_place)
+            )
+            > 1
+        ):
+            raise ToolDataError("invalid_arguments")
+        if self.schedule_zone is not None:
+            if self.name != "get_schedule" or access != Access(
+                Component.SCHEDULE, Intent.DAILY_BRIEFING
+            ):
+                raise ToolDataError("access_denied")
+            return {"itmo.schedule/timezone": self.schedule_zone}
+        if self.confirmed_place is not None:
+            if self.name != "get_weather" or access != Access(
+                Component.LIFESTYLE, Intent.DAILY_BRIEFING
+            ):
+                raise ToolDataError("access_denied")
+            return {"itmo.weather/confirmed": self.confirmed_place.model_dump()}
+        if self.selected_place is not None:
+            return {"itmo.weather/selection": self.selected_place}
+        return None
 
 
 class MCPTools:
@@ -77,6 +112,7 @@ class MCPTools:
             raise ToolDataError("invalid_arguments")
         for call in calls:
             require_read(access, call.name)
+            call.metadata(access)
         try:
             with anyio.fail_after(22):
                 async with self._slots:
@@ -107,11 +143,7 @@ class MCPTools:
                                 call.arguments
                             )
                         for call in calls:
-                            meta = (
-                                {"itmo.weather/selection": call.selected_place}
-                                if call.selected_place is not None
-                                else None
-                            )
+                            meta = call.metadata(access)
                             with span("mcp", "call_tool", tool=call.name) as observation:
                                 result = await session.call_tool(
                                     call.name, call.arguments, meta=meta

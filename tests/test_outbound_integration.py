@@ -20,7 +20,7 @@ from test_integration import database as database
 from app import migrate
 from app.access_policy import REMINDER_CONFIRMATION
 from app.db import create_pool
-from app.delivery import ReminderDelivery
+from app.delivery import NotificationDelivery
 from app.notifications import Destination, Notifications
 from app.outbound import LATE_WINDOW, LEASE_TIME, DeliveryResult, OutboundQueue
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
@@ -126,7 +126,7 @@ async def test_migration_from_v7_race_deduplicates_and_sends_only_to_known_desti
 
         clock.advance(1)
         bot = sender()
-        worker, other = ReminderDelivery(queue, bot), ReminderDelivery(concurrent, bot)
+        worker, other = NotificationDelivery(queue, bot), NotificationDelivery(concurrent, bot)
         assert await worker.tick() == 0
         assert (await event(first, receipt))["attempts"] == 0
         await observe(first, bot=BOT + 1, chat=1234)
@@ -159,7 +159,7 @@ async def test_migration_from_v7_race_deduplicates_and_sends_only_to_known_desti
         assert [(a["number"], a["outcome"]) for a in await attempts(first, receipt)] == [
             (1, "sent")
         ]
-        assert await ReminderDelivery(concurrent, bot).tick() == 0
+        assert await NotificationDelivery(concurrent, bot).tick() == 0
 
 
 async def test_late_window_is_inclusive_and_each_due_reminder_gets_its_own_message(database, due):
@@ -173,7 +173,7 @@ async def test_late_window_is_inclusive_and_each_due_reminder_gets_its_own_messa
         future = await confirmation(pool, settings, clock.now + SECONDS, update=4, text="Будущее")
         await observe(pool)
         bot = sender()
-        assert await ReminderDelivery(OutboundQueue(pool, BOT, clock=clock), bot).tick() == 2
+        assert await NotificationDelivery(OutboundQueue(pool, BOT, clock=clock), bot).tick() == 2
         messages = [call.kwargs["text"] for call in bot.send_message.call_args_list]
         assert len(messages) == 2
         assert all("опозданием" in text for text in messages)
@@ -202,7 +202,7 @@ async def test_rate_limit_retry_and_three_attempt_ceiling(database, due, caplog)
             TelegramServerError(wire, "PRIVATE_RESPONSE"),
             TelegramNetworkError(wire, "PRIVATE_RESPONSE"),
         ]
-        worker = ReminderDelivery(OutboundQueue(pool, BOT, clock=clock), bot)
+        worker = NotificationDelivery(OutboundQueue(pool, BOT, clock=clock), bot)
         assert await worker.tick() == 1
         assert (await event(pool, receipt))["next_attempt_at"] == due + 40 * SECONDS
         clock.advance(39)
@@ -238,7 +238,7 @@ async def test_permanent_failure_and_retry_past_deadline_are_terminal(database, 
             TimeoutError("PRIVATE_RESPONSE"),
             TelegramForbiddenError(wire, "PRIVATE_RESPONSE"),
         ]
-        worker = ReminderDelivery(OutboundQueue(pool, BOT, clock=clock), bot)
+        worker = NotificationDelivery(OutboundQueue(pool, BOT, clock=clock), bot)
         assert await worker.tick() == 2
         assert ((await event(pool, first))["status"], (await event(pool, second))["status"]) == (
             "missed",

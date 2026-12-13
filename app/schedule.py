@@ -1,14 +1,22 @@
 """Локальное расписание и календарная неделя в заданной IANA-зоне."""
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anyio import to_thread
-from pydantic import AfterValidator, Field, StringConstraints, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
+from app.briefing_time import day_bounds, first_on_or_after
 from app.tool_contracts import ToolDataError, ToolModel
 
 WEEK_URI = "schedule://current-week"
@@ -66,6 +74,27 @@ class DailySchedule(ScheduleDay):
     status: Literal["ok"] = "ok"
     source: Label
     timezone: str
+
+
+class LocalLesson(ToolModel, frozen=True):
+    start: AwareDatetime
+    end: AwareDatetime
+    title: Label
+    location: Label
+
+    @model_validator(mode="after")
+    def check_time_order(self) -> "LocalLesson":
+        if self.end <= self.start:
+            raise ValueError("Lesson end must follow the start")
+        return self
+
+
+class LocalDaySchedule(ToolModel):
+    status: Literal["local_day"] = "local_day"
+    date: Day
+    source: Label
+    timezone: str
+    lessons: list[LocalLesson] = Field(max_length=128)
 
 
 class WeeklySchedule(ToolModel):
@@ -127,6 +156,36 @@ class Schedule:
         source, days = await to_thread.run_sync(self._load)
         return DailySchedule(
             date=query.date, lessons=days.get(query.date, []), source=source, timezone=self.zone.key
+        )
+
+    async def local_day(self, day: date, zone: ZoneInfo) -> LocalDaySchedule:
+        start, end = day_bounds(day, zone)
+        source, days = await to_thread.run_sync(self._load)
+        first = start.astimezone(self.zone).date() - timedelta(days=1)
+        last = end.astimezone(self.zone).date() + timedelta(days=1)
+        lessons = []
+        for offset in range((last - first).days + 1):
+            local = first + timedelta(days=offset)
+            for lesson in days.get(local.isoformat(), ()):
+                begins = first_on_or_after(
+                    datetime.combine(local, time.fromisoformat(lesson.start)), self.zone
+                )
+                finishes = first_on_or_after(
+                    datetime.combine(local, time.fromisoformat(lesson.end)), self.zone
+                )
+                if begins < end and start < finishes and begins < finishes:
+                    lessons.append(
+                        LocalLesson(
+                            start=begins, end=finishes, title=lesson.title, location=lesson.location
+                        )
+                    )
+        return LocalDaySchedule(
+            date=day.isoformat(),
+            timezone=zone.key,
+            source=source,
+            lessons=sorted(
+                set(lessons), key=lambda item: (item.start, item.end, item.title, item.location)
+            ),
         )
 
     async def current_week(self) -> WeeklySchedule:

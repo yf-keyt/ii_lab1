@@ -12,7 +12,7 @@ from aiogram.methods import SendMessage
 from aiogram.types import Chat, Message
 
 from app import delivery
-from app.delivery import ReminderDelivery
+from app.delivery import NotificationDelivery
 from app.outbound import DeliveryResult, Dispatch, Lease, OutboundQueue, next_state
 
 NOW = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
@@ -44,7 +44,7 @@ async def test_malformed_acknowledgment_or_chat_migration_cannot_change_target(
     answer, outcome, code
 ):
     bot = AsyncMock(spec=Bot, **{"send_message.side_effect": [answer]})
-    worker = ReminderDelivery(AsyncMock(spec=OutboundQueue), bot)
+    worker = NotificationDelivery(AsyncMock(spec=OutboundQueue), bot)
     result = await worker._send(Dispatch(CHAT, "plain", "UTC", NOW, False, 22))
     assert (result.outcome, result.code) == (outcome, code)
     bot.send_message.assert_awaited_once()
@@ -53,7 +53,7 @@ async def test_malformed_acknowledgment_or_chat_migration_cannot_change_target(
 
 async def test_invalid_stored_timezone_returns_permanent_outcome_before_http():
     bot = AsyncMock(spec=Bot)
-    worker = ReminderDelivery(AsyncMock(spec=OutboundQueue), bot)
+    worker = NotificationDelivery(AsyncMock(spec=OutboundQueue), bot)
     outcome = await worker._send(Dispatch(CHAT, "plain", "UTC+90:00", NOW, False, 22))
     assert outcome == DeliveryResult("permanent", "invalid_reminder")
     bot.send_message.assert_not_awaited()
@@ -67,7 +67,7 @@ async def test_exhausted_lease_budget_skips_network(monkeypatch):
     clock = iter([1.0, 3.0])
     monkeypatch.setattr(delivery, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     bot = AsyncMock(spec=Bot)
-    worker = ReminderDelivery(queue, bot)
+    worker = NotificationDelivery(queue, bot)
     assert await worker.tick() == 1
     queue.finish.assert_awaited_once_with(lease, DeliveryResult("skipped", "lease_expired"))
     bot.send_message.assert_not_awaited()
@@ -77,7 +77,7 @@ async def test_worker_retries_database_error_and_stops_cleanly(caplog, monkeypat
     queue = AsyncMock(spec=OutboundQueue)
     queue.enqueue.side_effect = [asyncpg.PostgresError("PRIVATE_DB_ERROR"), 0]
     monkeypatch.setattr(delivery, "POLL_INTERVAL", 0.001)
-    worker = ReminderDelivery(queue, AsyncMock(spec=Bot))
+    worker = NotificationDelivery(queue, AsyncMock(spec=Bot))
 
     async def stop(_owner):
         worker.stop()

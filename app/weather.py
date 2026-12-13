@@ -51,6 +51,13 @@ class PlaceSummary(ToolModel):
     district: str | None
 
 
+class ConfirmedPlace(ToolModel, frozen=True):
+    id: int = Field(gt=0)
+    label: str = Field(min_length=1, max_length=640)
+    latitude: FiniteFloat = Field(ge=-90, le=90)
+    longitude: FiniteFloat = Field(ge=-180, le=180)
+
+
 class WeatherCurrent(ToolModel):
     status: Literal["ok"] = "ok"
     source: Literal["Open-Meteo"] = SOURCE
@@ -242,11 +249,22 @@ class Weather:
         return matches[0]
 
     async def current(self, place: Place) -> WeatherCurrent:
+        return await self._current(place.summary(), place.latitude, place.longitude)
+
+    async def for_confirmed(self, place: ConfirmedPlace) -> WeatherCurrent:
+        summary = PlaceSummary(
+            id=place.id, name=place.label, country="", country_code=None, region=None, district=None
+        )
+        return await self._current(summary, place.latitude, place.longitude)
+
+    async def _current(
+        self, place: PlaceSummary, latitude: float, longitude: float
+    ) -> WeatherCurrent:
         payload = await self._get_json(
             FORECAST_URL,
             {
-                "latitude": place.latitude,
-                "longitude": place.longitude,
+                "latitude": latitude,
+                "longitude": longitude,
                 "current": "temperature_2m,weather_code,wind_speed_10m",
                 "temperature_unit": "celsius",
                 "wind_speed_unit": "kmh",
@@ -264,7 +282,7 @@ class Weather:
         except (ValidationError, ValueError):
             raise ToolDataError("weather_invalid_response") from None
         return WeatherCurrent(
-            place=place.summary(),
+            place=place,
             temperature_c=measured.temperature_2m,
             weather_code=measured.weather_code,
             wind_speed=measured.wind_speed_10m,

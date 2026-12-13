@@ -19,6 +19,7 @@ MIGRATION_FILES = (
     "006_materials.sql",
     "007_traces_and_notifications.sql",
     "008_outbound.sql",
+    "009_briefing.sql",
 )
 
 V2_COLUMNS = {

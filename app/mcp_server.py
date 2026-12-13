@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+from datetime import date
 from typing import Annotated
 
 from aiohttp import ClientSession
@@ -22,11 +23,18 @@ from app.materials import (
     load_corpus,
     search_materials,
 )
-from app.reminder_time import ReminderQuery, ReminderReceipt
+from app.reminder_time import ReminderQuery, ReminderReceipt, zone_for
 from app.reminders import ReminderWriter
-from app.schedule import WEEK_URI, DailySchedule, Schedule, ScheduleQuery
+from app.schedule import WEEK_URI, DailySchedule, LocalDaySchedule, Schedule, ScheduleQuery
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
-from app.weather import AmbiguousCity, CityNotFound, Weather, WeatherCurrent, WeatherQuery
+from app.weather import (
+    AmbiguousCity,
+    CityNotFound,
+    ConfirmedPlace,
+    Weather,
+    WeatherCurrent,
+    WeatherQuery,
+)
 
 RESOURCE_NOT_FOUND = -32002
 
@@ -35,7 +43,9 @@ WEATHER_OUTPUT = TypeAdapter(
         WeatherCurrent | CityNotFound | AmbiguousCity | ToolFailure, Field(discriminator="status")
     ]
 )
-SCHEDULE_OUTPUT = TypeAdapter(Annotated[DailySchedule | ToolFailure, Field(discriminator="status")])
+SCHEDULE_OUTPUT = TypeAdapter(
+    Annotated[DailySchedule | LocalDaySchedule | ToolFailure, Field(discriminator="status")]
+)
 REMINDER_OUTPUT = TypeAdapter(
     Annotated[ReminderReceipt | ToolFailure, Field(discriminator="status")]
 )
@@ -113,14 +123,29 @@ def create_server(
     async def call_tool(_, params: types.CallToolRequestParams):
         try:
             if params.name == "get_weather":
-                selected_id = (params.meta or {}).get("itmo.weather/selection")
+                meta = params.meta or {}
+                query = WeatherQuery.model_validate(params.arguments)
+                selected_id = meta.get("itmo.weather/selection")
+                place = meta.get("itmo.weather/confirmed")
                 if selected_id is not None and (type(selected_id) is not int or selected_id <= 0):
                     raise ToolDataError("invalid_arguments")
-                result = await weather.for_city(
-                    WeatherQuery.model_validate(params.arguments), selected_id=selected_id
-                )
+                if place is not None:
+                    if selected_id is not None:
+                        raise ToolDataError("invalid_arguments")
+                    result = await weather.for_confirmed(ConfirmedPlace.model_validate(place))
+                else:
+                    result = await weather.for_city(query, selected_id=selected_id)
             elif params.name == "get_schedule":
-                result = await schedule.on_date(ScheduleQuery.model_validate(params.arguments))
+                day = ScheduleQuery.model_validate(params.arguments)
+                timezone = (params.meta or {}).get("itmo.schedule/timezone")
+                if timezone is None:
+                    result = await schedule.on_date(day)
+                elif isinstance(timezone, str):
+                    result = await schedule.local_day(
+                        date.fromisoformat(day.date), zone_for(timezone)
+                    )
+                else:
+                    raise ToolDataError("invalid_arguments")
             elif params.name == SEARCH_TOOL:
                 result = await search_materials(
                     database, MaterialQuery.model_validate(params.arguments)

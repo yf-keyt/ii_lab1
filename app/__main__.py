@@ -7,9 +7,10 @@ from aiohttp import ClientSession
 
 from app.agent import Agent
 from app.agent_mcp import MCPTools, server_parameters
+from app.briefing import DailyBriefing
 from app.config import ConfigError, Settings
 from app.db import create_pool
-from app.delivery import STOP_TIMEOUT, ReminderDelivery
+from app.delivery import STOP_TIMEOUT, NotificationDelivery
 from app.dialogue import Dialogue
 from app.handlers.agent import create_agent_router
 from app.handlers.assistant import create_router
@@ -97,7 +98,8 @@ async def run(settings: Settings) -> None:
         dispatcher.include_router(create_router(repository, dialogue, agent))
         runner = await start_health_server(state, settings.health_port)
         trace_cleanup = asyncio.create_task(cleanup_history(traces, notifications))
-        delivery = ReminderDelivery(OutboundQueue(state.pool, bot.id), bot)
+        briefing = DailyBriefing(state.pool, mcp, agent.schedule, agent.knowledge)
+        delivery = NotificationDelivery(OutboundQueue(state.pool, bot.id), bot, briefing)
         delivery_task = asyncio.create_task(delivery.run())
         state.polling_task = asyncio.create_task(
             dispatcher.start_polling(

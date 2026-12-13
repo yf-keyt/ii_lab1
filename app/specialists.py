@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from datetime import date
 
 from mcp import types
 from pydantic import Field, ValidationError
@@ -12,6 +13,7 @@ from app.agent_audit import Decision, save_weather_choice
 from app.agent_contracts import KnowledgeFacts, ScheduleFacts
 from app.agent_mcp import MCPTools, ReadCall
 from app.agent_reply import AgentReply, WeatherSelection, failure_decision
+from app.briefing_time import day_bounds
 from app.llm import FunctionTool, LLMClient, LLMError, ToolCall, ToolCallCompletion
 from app.materials import (
     MATERIALS_URI,
@@ -19,16 +21,17 @@ from app.materials import (
     SEARCH_TOOL,
     MaterialCatalog,
     MaterialQuery,
+    MaterialReference,
     load_corpus,
     query_terms,
 )
 from app.mcp_client import DiscoveryError
-from app.mcp_server import MATERIALS_OUTPUT
-from app.reminder_time import ReminderText
+from app.mcp_server import MATERIALS_OUTPUT, SCHEDULE_OUTPUT, WEATHER_OUTPUT
+from app.reminder_time import ReminderText, zone_for
 from app.reminders import ReminderActions
-from app.schedule import WEEK_URI, DailySchedule, ScheduleDay, WeeklySchedule
+from app.schedule import WEEK_URI, DailySchedule, LocalDaySchedule, ScheduleDay, WeeklySchedule
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
-from app.weather import AmbiguousCity, CityNotFound, PlaceSummary, WeatherCurrent
+from app.weather import AmbiguousCity, CityNotFound, ConfirmedPlace, PlaceSummary, WeatherCurrent
 
 SELECTABLE_LOCATIONS = 8
 SCHEDULE_PROMPT = "Ты специалист по расписанию и подготовке напоминаний."
@@ -45,6 +48,24 @@ KNOWLEDGE_PROMPT = (
 )
 MATERIALS_ARGUMENT = "поиск по локальному корпусу"
 MATERIALS_NOT_FOUND = "materials_not_found"
+SCHEDULE_BRIEFING = Access(Component.SCHEDULE, Intent.DAILY_BRIEFING)
+LIFESTYLE_BRIEFING = Access(Component.LIFESTYLE, Intent.DAILY_BRIEFING)
+KNOWLEDGE_BRIEFING = Access(Component.KNOWLEDGE, Intent.DAILY_BRIEFING)
+
+
+def _read_result(results: tuple[types.CallToolResult, ...], adapter):
+    if len(results) != 1:
+        raise ToolDataError("mcp_invalid_result")
+    response = results[0]
+    try:
+        data = adapter.validate_json(json.dumps(response.structured_content, allow_nan=False))
+    except (ValidationError, TypeError, ValueError):
+        raise ToolDataError("mcp_invalid_result") from None
+    if bool(response.is_error) != isinstance(data, ToolFailure):
+        raise ToolDataError("mcp_invalid_result")
+    if isinstance(data, ToolFailure):
+        raise ToolDataError(data.code)
+    return data
 
 
 def json_resource(result: types.ReadResourceResult, uri: str) -> str:
@@ -127,6 +148,22 @@ class ScheduleSpecialist:
             facts=ScheduleFacts(schedules=(week,)),
         )
 
+    async def briefing_day(self, day: date, timezone: str) -> LocalDaySchedule:
+        results = await self.mcp.read(
+            (ReadCall("get_schedule", {"date": day.isoformat()}, schedule_zone=timezone),),
+            access=SCHEDULE_BRIEFING,
+        )
+        value = _read_result(results, SCHEDULE_OUTPUT)
+        if not isinstance(value, LocalDaySchedule) or (value.date, value.timezone) != (
+            day.isoformat(),
+            timezone,
+        ):
+            raise ToolDataError("mcp_invalid_result")
+        start, end = day_bounds(day, zone_for(timezone))
+        if any(lesson.start >= end or lesson.end <= start for lesson in value.lessons):
+            raise ToolDataError("mcp_invalid_result")
+        return value
+
     async def prepare(
         self, session, owner, text: str, call: ToolCall, access: Access
     ) -> AgentReply:
@@ -198,6 +235,20 @@ def _place_label(place: PlaceSummary) -> str:
 
 class LifestyleSpecialist:
     @staticmethod
+    async def briefing_weather(mcp: MCPTools, place: ConfirmedPlace) -> WeatherCurrent:
+        results = await mcp.read(
+            (ReadCall("get_weather", {"city": "Подтверждённый город"}, confirmed_place=place),),
+            access=LIFESTYLE_BRIEFING,
+        )
+        value = _read_result(results, WEATHER_OUTPUT)
+        if not isinstance(value, WeatherCurrent) or (value.place.id, value.place.name) != (
+            place.id,
+            place.label,
+        ):
+            raise ToolDataError("mcp_invalid_result")
+        return value
+
+    @staticmethod
     def render(value: WeatherCurrent | CityNotFound | AmbiguousCity, *, advise: bool) -> str:
         if isinstance(value, CityNotFound):
             return "Open-Meteo не нашёл город. Уточните название, страну или регион."
@@ -254,6 +305,51 @@ class KnowledgeSpecialist:
         self.mcp = mcp
         self.model = model
 
+    async def _verified_catalog(self, access: Access) -> MaterialCatalog:
+        resource = await self.mcp.read_resource(MATERIALS_URI, access=access)
+        raw = json_resource(resource, MATERIALS_URI)
+        if len(raw.encode("utf-8")) > MAX_CATALOG_BYTES:
+            raise ToolDataError("mcp_invalid_result")
+        try:
+            metadata = MaterialCatalog.model_validate_json(raw)
+        except ValidationError:
+            raise ToolDataError("mcp_invalid_result") from None
+        if metadata != load_corpus().catalog:
+            raise ToolDataError("mcp_invalid_result")
+        return metadata
+
+    @staticmethod
+    def _checked_hits(results, limit: int) -> tuple[MaterialReference, ...]:
+        value = _read_result(results, MATERIALS_OUTPUT)
+        corpus = load_corpus()
+        if (
+            value.version != corpus.catalog.version
+            or len(value.hits) > limit
+            or len(set(value.hits)) != len(value.hits)
+            or not set(value.hits).issubset(corpus.references)
+        ):
+            raise ToolDataError("mcp_invalid_result")
+        return value.hits
+
+    async def briefing_focus(self, topic: str | None, day: date) -> MaterialReference:
+        if topic:
+            query = MaterialQuery(query=topic, limit=1)
+            results = await self.mcp.read(
+                (ReadCall(SEARCH_TOOL, query.model_dump()),), access=KNOWLEDGE_BRIEFING
+            )
+            hits = self._checked_hits(results, query.limit)
+            if hits:
+                return hits[0]
+            catalog = load_corpus().catalog
+        else:
+            catalog = await self._verified_catalog(KNOWLEDGE_BRIEFING)
+        document = catalog.documents[day.toordinal() % len(catalog.documents)]
+        return next(
+            reference
+            for reference in load_corpus().references
+            if reference.document_id == document.document_id
+        )
+
     async def run(self, text: str, access: Access) -> AgentReply:
         executed = ()
         try:
@@ -264,36 +360,13 @@ class KnowledgeSpecialist:
             tools = catalog.function_tools(allowed)
             if tuple(tool.name for tool in tools) != (SEARCH_TOOL,):
                 raise ToolDataError("mcp_unavailable")
-            resource = await self.mcp.read_resource(MATERIALS_URI, access=access)
-            raw = json_resource(resource, MATERIALS_URI)
-            if len(raw.encode("utf-8")) > MAX_CATALOG_BYTES:
-                raise ToolDataError("mcp_invalid_result")
-            loaded = load_corpus()
-            metadata = MaterialCatalog.model_validate_json(raw)
-            if metadata != loaded.catalog:
-                raise ToolDataError("mcp_invalid_result")
+            metadata = await self._verified_catalog(access)
             query = await self._query(text, metadata, tools[0])
             results = await self.mcp.read(
                 (ReadCall(SEARCH_TOOL, query.model_dump()),), access=access
             )
             executed = (SEARCH_TOOL,)
-            if len(results) != 1:
-                raise ToolDataError("mcp_invalid_result")
-            result = results[0]
-            value = MATERIALS_OUTPUT.validate_json(
-                json.dumps(result.structured_content, ensure_ascii=False, allow_nan=False)
-            )
-            if bool(result.is_error) != isinstance(value, ToolFailure):
-                raise ToolDataError("mcp_invalid_result")
-            if isinstance(value, ToolFailure):
-                raise ToolDataError(value.code)
-            if (
-                value.version != metadata.version
-                or len(value.hits) > query.limit
-                or len(set(value.hits)) != len(value.hits)
-                or not set(value.hits).issubset(loaded.references)
-            ):
-                raise ToolDataError("mcp_invalid_result")
+            hits = self._checked_hits(results, query.limit)
         except DiscoveryError:
             return _failure("mcp_unavailable")
         except (ToolDataError, ValidationError, TypeError, ValueError) as exc:
@@ -304,21 +377,21 @@ class KnowledgeSpecialist:
             (SEARCH_TOOL,),
             MATERIALS_ARGUMENT,
             "passed",
-            reason="facts" if value.hits else MATERIALS_NOT_FOUND,
+            reason="facts" if hits else MATERIALS_NOT_FOUND,
         )
-        if not value.hits:
+        if not hits:
             return AgentReply(
                 "В учебных материалах нет ответа на этот вопрос.", decision, executed=executed
             )
         answer = "\n\n".join(
             f"{_escape(hit.excerpt)}\n\n[Источник · {_escape(hit.title)}]({hit.source})"
-            for hit in value.hits
+            for hit in hits
         )
         return AgentReply(
             answer,
             decision,
             markdown=True,
-            facts=KnowledgeFacts(references=value.hits),
+            facts=KnowledgeFacts(references=hits),
             executed=executed,
         )
 
