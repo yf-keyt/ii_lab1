@@ -12,19 +12,34 @@ from app.db import create_pool
 from app.dialogue import Dialogue
 from app.handlers.agent import create_agent_router
 from app.handlers.assistant import create_router
+from app.handlers.notifications import ObservePrivateDestination, create_notifications_router
 from app.handlers.reminders import create_reminder_router
+from app.handlers.traces import create_trace_router
 from app.health import HealthState, start_health_server
 from app.lifecycle import TaskTracker
 from app.llm import LLMClient
 from app.logging_setup import configure_logging
 from app.mcp_client import DiscoveryError
+from app.notifications import Notifications
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
 from app.supervisor import Router, Supervisor
 from app.telegram import create_bot
+from app.tracing import DB_ERRORS, PRUNE_INTERVAL, TraceStore
+from app.weather import Weather
 
 logger = logging.getLogger("app")
+
+
+async def cleanup_history(traces: TraceStore, notifications: Notifications) -> None:
+    while True:
+        for cleanup in (traces.prune_batches, notifications.prune_choices):
+            try:
+                await cleanup()
+            except DB_ERRORS:
+                logger.warning("history_cleanup_failed operation=%s", cleanup.__name__)
+        await asyncio.sleep(PRUNE_INTERVAL)
 
 
 async def run(settings: Settings) -> None:
@@ -33,6 +48,7 @@ async def run(settings: Settings) -> None:
     runner = None
     llm_session = None
     tracker = TaskTracker()
+    trace_cleanup = None
     try:
         state.pool = await create_pool(settings)
         logger.info("PostgreSQL подключён: SELECT 1 выполнен.")
@@ -56,9 +72,16 @@ async def run(settings: Settings) -> None:
         except DiscoveryError:
             pass
         reminders = ReminderActions(state.pool, settings.bot_token)
-        agent = Agent(dialogue, mcp, reminders, supervisor=Supervisor(Router(dialogue.client)))
+        traces = TraceStore(state.pool, settings.trace_retention_days)
+        notifications = Notifications(state.pool, Weather(llm_session))
+        agent = Agent(
+            dialogue, mcp, reminders, supervisor=Supervisor(Router(dialogue.client)), traces=traces
+        )
         dispatcher = Dispatcher()
         dispatcher.update.outer_middleware(tracker)
+        dispatcher.update.outer_middleware(ObservePrivateDestination(notifications))
+        dispatcher.include_router(create_trace_router(traces))
+        dispatcher.include_router(create_notifications_router(notifications))
         dispatcher.include_router(
             create_reminder_router(
                 reminders,
@@ -69,6 +92,7 @@ async def run(settings: Settings) -> None:
         dispatcher.include_router(create_agent_router(repository, agent))
         dispatcher.include_router(create_router(repository, dialogue, agent))
         runner = await start_health_server(state, settings.health_port)
+        trace_cleanup = asyncio.create_task(cleanup_history(traces, notifications))
         state.polling_task = asyncio.create_task(
             dispatcher.start_polling(
                 bot,
@@ -86,6 +110,9 @@ async def run(settings: Settings) -> None:
             state.polling_task.cancel()
             await asyncio.gather(state.polling_task, return_exceptions=True)
         await tracker.close()
+        if trace_cleanup:
+            trace_cleanup.cancel()
+            await asyncio.gather(trace_cleanup, return_exceptions=True)
         if runner:
             await runner.cleanup()
         await bot.session.close()

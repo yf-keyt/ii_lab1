@@ -46,6 +46,7 @@ from app.specialists import (
 from app.storage import UserSession
 from app.supervisor import Supervisor
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
+from app.tracing import Span, TraceStore, span, trace_ids
 from app.weather import AmbiguousCity, CityNotFound, WeatherCurrent, WeatherQuery
 
 ROUTING_RULES = """
@@ -77,6 +78,18 @@ class TextDecision(ToolModel):
 
 class FactLayout(ToolModel):
     order: Literal["original", "reverse"]
+
+
+def _trace_reply(observation: Span, reply: AgentReply) -> None:
+    if reply.decision.outcome in {"failed", "unavailable", "rejected"}:
+        observation.fail(reply.decision.reason)
+    elif reply.decision.outcome == "clarify":
+        observation.status = "clarify"
+    elif reply.decision.reason == MATERIALS_NOT_FOUND or (
+        isinstance(reply.facts, WeatherFacts)
+        and all(isinstance(reading, CityNotFound) for reading in reply.facts.readings)
+    ):
+        observation.status = "not_found"
 
 
 TERMINAL_TOOL = FunctionTool(
@@ -115,6 +128,7 @@ class Agent:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         *,
         supervisor: Supervisor | None = None,
+        traces: TraceStore | None = None,
     ) -> None:
         self.dialogue = dialogue
         self.mcp = mcp
@@ -123,13 +137,27 @@ class Agent:
         self.lifestyle = LifestyleSpecialist()
         self.clock = clock
         self.supervisor = supervisor
+        self.traces = traces
 
     async def respond(self, session: UserSession, owner: RequestOwner, text: str) -> AgentReply:
+        if self.traces is None:
+            return await self._respond(session, owner, text)
+        async with self.traces.record(session.connection, owner.bot, owner.user) as root:
+            try:
+                reply = await self._respond(session, owner, text)
+            except LLMError as exc:
+                root.fail(f"llm_{exc.kind}")
+                raise
+            _trace_reply(root, reply)
+            return reply
+
+    async def _respond(self, session: UserSession, owner: RequestOwner, text: str) -> AgentReply:
         started, timer = self.clock(), time.monotonic()
         try:
             preferences = await session.preferences()
             if preferences.mode != "study":
-                answer = await self.dialogue.respond(session, text)
+                with span("dialogue", "answer"):
+                    answer = await self.dialogue.respond(session, text)
                 reply = AgentReply(
                     answer.text,
                     Decision("respond", reason="mode"),
@@ -170,8 +198,13 @@ class Agent:
         zone = await session.connection.fetchval(
             "SELECT timezone FROM assistant_users WHERE user_id = $1", owner.user
         )
-        request = AgentRequest(actor_id=owner.user, text=text, occurred_at=now, timezone=zone)
-        assignment = await self.supervisor.assign(request, await session.history())
+        request = AgentRequest(
+            actor_id=owner.user, text=text, occurred_at=now, timezone=zone, **trace_ids()
+        )
+        with span("supervisor", "route") as routing:
+            assignment = await self.supervisor.assign(request, await session.history())
+            if assignment.access is None:
+                routing.status = "clarify"
         access = assignment.access
         if access is None:
             return AgentReply(
@@ -179,33 +212,32 @@ class Agent:
                 Decision("clarify", outcome="clarify", reason="missing"),
             )
         if access.component is Component.DIALOGUE:
-            answer = await self.dialogue.respond(session, request.text)
+            with span("dialogue", "answer"):
+                answer = await self.dialogue.respond(session, request.text)
             return AgentReply(
                 answer.text,
                 Decision("respond"),
                 markdown=True,
                 truncated=answer.finish_reason == "length",
             )
+        with span(access.component.value, "answer") as specialist:
+            reply = await self._dispatch(assignment, session, owner, temperature)
+            _trace_reply(specialist, reply)
+            return await self._accept(assignment, session, reply, specialist)
+
+    async def _dispatch(self, assignment, session, owner, temperature) -> AgentReply:
+        request, access = assignment.request, assignment.access
         if access.component is Component.KNOWLEDGE:
-            reply = await self.knowledge.run(request.text, access)
-        elif assignment.decision.reason == "week":
-            reply = await self.schedule.week(access)
-        else:
-            reply = await self._route(
-                session, owner, request.text, request.occurred_at, temperature, access=access
-            )
-        status = "success"
+            return await self.knowledge.run(request.text, access)
+        if assignment.decision.reason == "week":
+            return await self.schedule.week(access)
+        return await self._route(
+            session, owner, request.text, request.occurred_at, temperature, access=access
+        )
+
+    async def _accept(self, assignment, session, reply, specialist: Span) -> AgentReply:
+        status = {"clarify": "needs_clarification"}.get(specialist.status, specialist.status)
         outcome = reply.decision.outcome
-        if outcome in {"failed", "unavailable", "rejected"}:
-            status = "failed"
-        elif outcome == "clarify":
-            status = "needs_clarification"
-        elif reply.decision.reason == MATERIALS_NOT_FOUND:
-            status = "not_found"
-        elif isinstance(reply.facts, WeatherFacts) and all(
-            isinstance(reading, CityNotFound) for reading in reply.facts.readings
-        ):
-            status = "not_found"
         try:
             self.supervisor.accept(
                 assignment,
@@ -219,11 +251,12 @@ class Agent:
                 ),
             )
         except (ValidationError, ToolDataError):
+            specialist.fail("mcp_invalid_result")
             return AgentReply(
                 ERROR_MESSAGES["mcp_invalid_result"], failure_decision("mcp_invalid_result")
             )
         if outcome == "ok":
-            await session.save_turn(request.text, reply.text)
+            await session.save_turn(assignment.request.text, reply.text)
         return reply
 
     async def _route(

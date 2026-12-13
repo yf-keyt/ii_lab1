@@ -17,6 +17,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
 from app.llm import FunctionTool
+from app.tracing import span
 
 MAX_CATALOG_PAGES = 16
 MAX_CATALOG_ITEMS = 256
@@ -75,6 +76,11 @@ def _add_page[Item](
 
 
 async def _discover(session: ClientSession) -> Catalog:
+    with span("mcp", "discover"):
+        return await _read_catalog(session)
+
+
+async def _read_catalog(session: ClientSession) -> Catalog:
     info = await session.initialize()
     tools: dict[Hashable, types.Tool] = {}
     resources: dict[Hashable, types.Resource] = {}

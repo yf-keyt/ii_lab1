@@ -21,6 +21,7 @@ from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
 from app.supervisor import Router, Supervisor
+from app.tracing import TraceStore
 
 pytestmark = [
     pytest.mark.integration,
@@ -44,11 +45,13 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
         dialogue = Dialogue(client, settings)
         reminders = ReminderActions(pool, settings.bot_token)
         writer = ReminderMCPClient(reminder_server_parameters(settings))
+        traces = TraceStore(pool, 14)
         agent = Agent(
             dialogue,
             mcp,
             reminders,
             supervisor=Supervisor(Router(client)) if routed else None,
+            traces=traces if routed else None,
         )
         dispatcher = Dispatcher()
         dispatcher.include_router(create_reminder_router(reminders, writer, pool))
@@ -130,6 +133,8 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
             assert await last_decision(pool, bot.id, 41) == audit
 
             if routed:
+                trace = await traces.read(bot.id, 41, None)
+                assert [row["tool_name"] for row in trace if row["tool_name"]] == ["get_schedule"]
                 client.complete_with_tools.side_effect = [
                     ToolCallCompletion(
                         (

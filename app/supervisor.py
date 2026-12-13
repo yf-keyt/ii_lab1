@@ -8,6 +8,7 @@ from app.access_policy import Access, Component
 from app.agent_contracts import AgentRequest, AgentResult, RouteDecision
 from app.context import Turn, build_context
 from app.llm import FunctionTool, LLMClient, LLMError, ToolCallCompletion
+from app.tracing import span
 
 MIN_CONFIDENCE = 0.6
 ROUTE_TOOL = FunctionTool(
@@ -37,6 +38,17 @@ class Router:
         self.client = client
 
     async def choose(self, request: AgentRequest, history: list[Turn]) -> RouteDecision:
+        with span("router", "classify") as observation:
+            try:
+                decision = await self._choose(request, history)
+            except LLMError as exc:
+                observation.fail(exc.kind)
+                raise
+            if decision.target == "clarify":
+                observation.status = "clarify"
+            return decision
+
+    async def _choose(self, request: AgentRequest, history: list[Turn]) -> RouteDecision:
         messages = build_context(
             ROUTER_PROMPT,
             history[-2:],

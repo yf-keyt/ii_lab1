@@ -87,6 +87,7 @@ class Settings:
     mcp_postgres_password: str = field(default="", repr=False)
     schedule_path: str = ""
     schedule_timezone: str = "Europe/Moscow"
+    trace_retention_days: int = 14
 
     @classmethod
     def load(
@@ -204,4 +205,5 @@ class Settings:
             mcp_postgres_password=mcp_password,
             schedule_path=value("SCHEDULE_PATH"),
             schedule_timezone=value("SCHEDULE_TIMEZONE", "Europe/Moscow"),
+            trace_retention_days=integer("TRACE_RETENTION_DAYS", 14, 1, 90),
         )

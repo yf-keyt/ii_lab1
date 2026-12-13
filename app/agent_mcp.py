@@ -18,6 +18,7 @@ from app.access_policy import Access, require_read, require_resource, require_to
 from app.config import Settings
 from app.mcp_client import Catalog, DiscoveryError, _discover, discover_stdio
 from app.tool_contracts import ToolDataError
+from app.tracing import span
 
 AGENT_TOOLS = {"get_weather", "get_schedule", "add_reminder", "search_materials"}
 MAX_TOOL_CALLS = 2
@@ -111,18 +112,25 @@ class MCPTools:
                                 if call.selected_place is not None
                                 else None
                             )
-                            result = await session.call_tool(call.name, call.arguments, meta=meta)
-                            if (
-                                not isinstance(result, types.CallToolResult)
-                                or result.result_type != "complete"
-                            ):
-                                raise ToolDataError("mcp_invalid_result")
-                            try:
-                                Draft202012Validator(available[call.name].output_schema).validate(
-                                    result.structured_content
+                            with span("mcp", "call_tool", tool=call.name) as observation:
+                                result = await session.call_tool(
+                                    call.name, call.arguments, meta=meta
                                 )
-                            except SchemaValidationError:
-                                raise ToolDataError("mcp_invalid_result") from None
+                                if (
+                                    not isinstance(result, types.CallToolResult)
+                                    or result.result_type != "complete"
+                                ):
+                                    raise ToolDataError("mcp_invalid_result")
+                                try:
+                                    Draft202012Validator(
+                                        available[call.name].output_schema
+                                    ).validate(result.structured_content)
+                                except SchemaValidationError:
+                                    raise ToolDataError("mcp_invalid_result") from None
+                                if result.is_error:
+                                    observation.fail(
+                                        result.structured_content.get("code", "internal")
+                                    )
                             results.append(result)
                     except SchemaValidationError:
                         failure = ToolDataError("invalid_arguments")
@@ -158,17 +166,19 @@ class MCPTools:
                     except ToolDataError as exc:
                         failure = exc
                     else:
-                        try:
-                            result = await session.read_resource(uri)
-                        except MCPError as exc:
-                            data = exc.data
-                            if (
-                                isinstance(data, dict)
-                                and data.get("code") == "materials_invalid_data"
-                            ):
-                                failure = ToolDataError("materials_invalid_data")
-                            else:
-                                failure = ToolDataError("mcp_unavailable")
+                        with span("mcp", "read_resource") as observation:
+                            try:
+                                result = await session.read_resource(uri)
+                            except MCPError as exc:
+                                data = exc.data
+                                if (
+                                    isinstance(data, dict)
+                                    and data.get("code") == "materials_invalid_data"
+                                ):
+                                    failure = ToolDataError("materials_invalid_data")
+                                else:
+                                    failure = ToolDataError("mcp_unavailable")
+                                observation.fail(failure.code)
         if failure is not None:
             raise failure
         if (

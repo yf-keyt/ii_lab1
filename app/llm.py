@@ -9,6 +9,7 @@ from typing import Any
 import aiohttp
 
 from app.config import Settings
+from app.tracing import span
 
 logger = logging.getLogger(__name__)
 TEMPERATURES = (0.0, 0.3, 0.7, 1.0)
@@ -145,6 +146,23 @@ class LLMClient:
         return await self._request(messages, temperature, tools, force_tool=force_tool)
 
     async def _request(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float,
+        tools: tuple[FunctionTool, ...],
+        *,
+        force_tool: str | None = None,
+    ) -> Completion | ToolCallCompletion:
+        with span("llm", "complete", model=self.settings.llm_model) as observation:
+            try:
+                result = await self._complete(messages, temperature, tools, force_tool=force_tool)
+            except LLMError as exc:
+                observation.fail(exc.kind)
+                raise
+            observation.usage(result.usage)
+            return result
+
+    async def _complete(
         self,
         messages: list[dict[str, Any]],
         temperature: float,
