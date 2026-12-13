@@ -46,7 +46,7 @@ class EvaluationBoundaries:
     async def catalog(self):
         return self.tool_catalog
 
-    async def read(self, calls):
+    async def read(self, calls, *, access):
         self.action = calls[0].name if len(calls) == 1 else "multiple"
         self.arguments = calls[0].arguments if len(calls) == 1 else {}
         return tuple(

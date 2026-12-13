@@ -21,6 +21,7 @@ from app.mcp_client import DiscoveryError
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
+from app.supervisor import Router, Supervisor
 from app.telegram import create_bot
 
 logger = logging.getLogger("app")
@@ -55,7 +56,7 @@ async def run(settings: Settings) -> None:
         except DiscoveryError:
             pass
         reminders = ReminderActions(state.pool, settings.bot_token)
-        agent = Agent(dialogue, mcp, reminders)
+        agent = Agent(dialogue, mcp, reminders, supervisor=Supervisor(Router(dialogue.client)))
         dispatcher = Dispatcher()
         dispatcher.update.outer_middleware(tracker)
         dispatcher.include_router(

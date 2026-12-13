@@ -10,6 +10,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
+from app.access_policy import REMINDER_CONFIRMATION
 from app.agent_audit import Decision, RequestOwner, save_decision
 from app.reminder_client import ReminderMCPClient
 from app.reminder_time import local_label, zone_for
@@ -166,7 +167,7 @@ def create_reminder_router(
             else:
                 invoked = ("add_reminder",)
                 verified = "passed"
-                result = await writer.consume(grant)
+                result = await writer.consume(grant, access=REMINDER_CONFIRMATION)
                 reply = (
                     f"Напоминание {'сохранено' if result.created else 'уже сохранено'}. "
                     f"ID: {result.reminder_id}\n"

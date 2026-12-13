@@ -10,6 +10,7 @@ from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from test_integration import database as database
 
+from app.access_policy import REMINDER_CONFIRMATION
 from app.db import create_pool
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminder_time import ReminderQuery
@@ -54,7 +55,9 @@ async def test_two_connections_race_through_postgres_and_real_mcp(database):
         assert await first.fetchval("SELECT proof_hash FROM pending_reminders") not in (
             grants[0].metadata.values()
         )
-        results = await asyncio.gather(*(writer.consume(grant) for grant in grants))
+        results = await asyncio.gather(
+            *(writer.consume(grant, access=REMINDER_CONFIRMATION) for grant in grants)
+        )
         assert {receipt.created for receipt in results} == {True, False}
         assert results[0].reminder_id == results[1].reminder_id
         assert results[0].remind_at == datetime.fromisoformat(at)
@@ -67,7 +70,9 @@ async def test_two_connections_race_through_postgres_and_real_mcp(database):
     # A new bot instance reconstructs the same proof and retrieves the saved outcome.
     async with await create_pool(settings) as restarted:
         actions = ReminderActions(restarted, settings.bot_token)
-        replay = await writer.consume(await actions.decide(BOT, OWNER, action, confirm=True))
+        replay = await writer.consume(
+            await actions.decide(BOT, OWNER, action, confirm=True), access=REMINDER_CONFIRMATION
+        )
         assert not replay.created
         assert replay.reminder_id == results[0].reminder_id
 
@@ -174,8 +179,8 @@ async def test_worker_rejects_missing_forged_and_altered_proof_and_has_limited_r
                 assert direct.structured_content["code"] == "confirmation_denied"
         assert await pool.fetchval("SELECT count(*) FROM reminders") == 0
         client = ReminderMCPClient(parameters)
-        assert (await client.consume(grant)).created
-        assert not (await client.consume(grant)).created
+        assert (await client.consume(grant, access=REMINDER_CONFIRMATION)).created
+        assert not (await client.consume(grant, access=REMINDER_CONFIRMATION)).created
 
 
 async def test_expiry_after_authorization_and_future_boundary(database):

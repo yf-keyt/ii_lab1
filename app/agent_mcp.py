@@ -14,12 +14,12 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import MCPError
 
+from app.access_policy import Access, require_read, require_resource, require_tool
 from app.config import Settings
 from app.mcp_client import Catalog, DiscoveryError, _discover, discover_stdio
 from app.tool_contracts import ToolDataError
 
-READ_TOOLS = {"get_weather", "get_schedule"}
-AGENT_TOOLS = READ_TOOLS | {"add_reminder"}
+AGENT_TOOLS = {"get_weather", "get_schedule", "add_reminder", "search_materials"}
 MAX_TOOL_CALLS = 2
 logger = logging.getLogger(__name__)
 
@@ -64,17 +64,17 @@ class MCPTools:
                 raise DiscoveryError("Каталог MCP недоступен.")
             return self._catalog
 
-    async def read(self, calls: tuple[ReadCall, ...]) -> tuple[types.CallToolResult, ...]:
-        if (
-            not calls
-            or len(calls) > MAX_TOOL_CALLS
-            or any(call.name not in READ_TOOLS for call in calls)
-        ):
+    async def read(
+        self, calls: tuple[ReadCall, ...], *, access: Access
+    ) -> tuple[types.CallToolResult, ...]:
+        if not calls or len(calls) > MAX_TOOL_CALLS:
             raise ToolDataError("invalid_arguments")
+        for call in calls:
+            require_read(access, call.name)
         try:
             with anyio.fail_after(22):
                 async with self._slots:
-                    return await self._read(calls)
+                    return await self._read(calls, access)
         except ToolDataError as exc:
             if exc.code == "mcp_unavailable":
                 self._expires = 0
@@ -84,7 +84,9 @@ class MCPTools:
             logger.warning("MCP read unavailable")
             raise ToolDataError("mcp_unavailable") from None
 
-    async def _read(self, calls: tuple[ReadCall, ...]) -> tuple[types.CallToolResult, ...]:
+    async def _read(
+        self, calls: tuple[ReadCall, ...], access: Access
+    ) -> tuple[types.CallToolResult, ...]:
         results = []
         failure = None
         with open(os.devnull, "w", encoding="utf-8") as stderr:  # noqa: ASYNC230
@@ -94,8 +96,7 @@ class MCPTools:
                     available = {tool.name: tool for tool in catalog.tools}
                     try:
                         for call in calls:
-                            if call.name not in available:
-                                raise ToolDataError("mcp_unavailable")
+                            require_tool(catalog, access, call.name)
                             Draft202012Validator(available[call.name].input_schema).validate(
                                 call.arguments
                             )
@@ -125,3 +126,39 @@ class MCPTools:
         if failure is not None:
             raise failure
         return tuple(results)
+
+    async def read_resource(self, uri: str, *, access: Access) -> types.ReadResourceResult:
+        require_resource(access, uri)
+        try:
+            with anyio.fail_after(10):
+                async with self._slots:
+                    return await self._read_resource(uri, access)
+        except ToolDataError:
+            raise
+        except (MCPError, TimeoutError, OSError, ValueError, RuntimeError, ExceptionGroup):
+            self._expires = 0
+            raise ToolDataError("mcp_unavailable") from None
+
+    async def _read_resource(self, uri: str, access: Access) -> types.ReadResourceResult:
+        failure = None
+        result = None
+        with open(os.devnull, "w", encoding="utf-8") as stderr:  # noqa: ASYNC230
+            async with stdio_client(self.server, errlog=stderr) as (read, write):
+                async with ClientSession(read, write) as session:
+                    catalog = await _discover(session)
+                    try:
+                        require_resource(access, uri, catalog)
+                    except ToolDataError as exc:
+                        failure = exc
+                    else:
+                        result = await session.read_resource(uri)
+        if failure is not None:
+            raise failure
+        if (
+            not isinstance(result, types.ReadResourceResult)
+            or result.result_type != "complete"
+            or not result.contents
+            or any(item.uri != uri for item in result.contents)
+        ):
+            raise ToolDataError("mcp_invalid_result")
+        return result

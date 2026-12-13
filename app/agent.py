@@ -5,13 +5,15 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
+from mcp.types import TextResourceContents
 from pydantic import Field, ValidationError
 
+from app.access_policy import LAB2_ACCESS, Access, Component, Intent, tool_rights
 from app.agent_audit import (
     Decision,
     RequestOwner,
@@ -19,7 +21,15 @@ from app.agent_audit import (
     save_decision,
     save_weather_choice,
 )
-from app.agent_mcp import AGENT_TOOLS, MAX_TOOL_CALLS, MCPTools, ReadCall
+from app.agent_contracts import (
+    AgentRequest,
+    AgentResult,
+    EmptyFacts,
+    Facts,
+    ScheduleFacts,
+    WeatherFacts,
+)
+from app.agent_mcp import MAX_TOOL_CALLS, MCPTools, ReadCall
 from app.context import InputTooLong, build_context
 from app.dialogue import Dialogue
 from app.llm import Completion, FunctionTool, LLMError, ToolCall, ToolCallCompletion
@@ -28,8 +38,9 @@ from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.prompts import PROMPTS
 from app.reminder_time import ReminderText, zone_for
 from app.reminders import Proposal, ReminderActions
-from app.schedule import DailySchedule, ScheduleQuery
+from app.schedule import WEEK_URI, DailySchedule, ScheduleQuery, WeeklySchedule
 from app.storage import UserSession
+from app.supervisor import Supervisor
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
 from app.weather import AmbiguousCity, CityNotFound, WeatherCurrent, WeatherQuery
 
@@ -97,6 +108,8 @@ class AgentReply:
     selection: WeatherSelection | None = None
     markdown: bool = False
     truncated: bool = False
+    facts: Facts = field(default_factory=EmptyFacts)
+    executed: tuple[str, ...] = ()
 
 
 def _reason(code: str, *, tool: str | None = None, argument: str = "") -> Decision:
@@ -174,11 +187,14 @@ class Agent:
         mcp: MCPTools,
         reminders: ReminderActions,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        supervisor: Supervisor | None = None,
     ) -> None:
         self.dialogue = dialogue
         self.mcp = mcp
         self.reminders = reminders
         self.clock = clock
+        self.supervisor = supervisor
 
     async def respond(self, session: UserSession, owner: RequestOwner, text: str) -> AgentReply:
         started, timer = self.clock(), time.monotonic()
@@ -191,6 +207,10 @@ class Agent:
                     Decision("respond", reason="mode"),
                     markdown=preferences.mode != "translate",
                     truncated=answer.finish_reason == "length",
+                )
+            elif self.supervisor is not None:
+                reply = await self._specialize(
+                    session, owner, text, started, preferences.temperature
                 )
             else:
                 reply = await self._route(session, owner, text, started, preferences.temperature)
@@ -216,12 +236,110 @@ class Agent:
         )
         return reply
 
-    async def _route(self, session, owner, text, now, temperature) -> AgentReply:
+    async def _specialize(self, session, owner, text, now, temperature) -> AgentReply:
+        if len(text) > 4096:
+            raise InputTooLong
+        zone = await session.connection.fetchval(
+            "SELECT timezone FROM assistant_users WHERE user_id = $1", owner.user
+        )
+        request = AgentRequest(actor_id=owner.user, text=text, occurred_at=now, timezone=zone)
+        assignment = await self.supervisor.assign(request, await session.history())
+        access = assignment.access
+        if access is None:
+            return AgentReply(
+                "Уточните, что нужно: расписание, напоминание, учебные материалы или погода?",
+                Decision("clarify", outcome="clarify", reason="missing"),
+            )
+        if access.component is Component.DIALOGUE:
+            answer = await self.dialogue.respond(session, request.text)
+            return AgentReply(
+                answer.text,
+                Decision("respond"),
+                markdown=True,
+                truncated=answer.finish_reason == "length",
+            )
+        if access.component is Component.KNOWLEDGE:
+            return AgentReply(
+                ERROR_MESSAGES["specialist_unavailable"], _reason("specialist_unavailable")
+            )
+        if assignment.decision.reason == "week":
+            reply = await self._week(access)
+        else:
+            reply = await self._route(
+                session, owner, request.text, request.occurred_at, temperature, access=access
+            )
+        status = "success"
+        outcome = reply.decision.outcome
+        if outcome in {"failed", "unavailable", "rejected"}:
+            status = "failed"
+        elif outcome == "clarify":
+            status = "needs_clarification"
+        elif isinstance(reply.facts, WeatherFacts) and all(
+            isinstance(reading, CityNotFound) for reading in reply.facts.readings
+        ):
+            status = "not_found"
+        try:
+            self.supervisor.accept(
+                assignment,
+                AgentResult(
+                    message=reply.text,
+                    status=status,
+                    confidence=assignment.decision.confidence,
+                    facts=reply.facts if status != "failed" else EmptyFacts(),
+                    used_tools=reply.executed,
+                    error_code=reply.decision.reason if status == "failed" else None,
+                ),
+            )
+        except (ValidationError, ToolDataError):
+            return AgentReply(ERROR_MESSAGES["mcp_invalid_result"], _reason("mcp_invalid_result"))
+        if outcome == "ok":
+            await session.save_turn(request.text, reply.text)
+        return reply
+
+    async def _week(self, access: Access) -> AgentReply:
+        try:
+            result = await self.mcp.read_resource(WEEK_URI, access=access)
+            if len(result.contents) != 1:
+                raise ToolDataError("mcp_invalid_result")
+            content = result.contents[0]
+            if (
+                not isinstance(content, TextResourceContents)
+                or str(content.uri) != WEEK_URI
+                or content.mime_type != "application/json"
+            ):
+                raise ToolDataError("mcp_invalid_result")
+            week = WeeklySchedule.model_validate_json(content.text)
+        except (ToolDataError, ValidationError) as exc:
+            code = exc.code if isinstance(exc, ToolDataError) else "mcp_invalid_result"
+            return AgentReply(ERROR_MESSAGES[code], _reason(code))
+        lines = [f"Расписание на неделю ({week.timezone})"]
+        for day in week.days:
+            lessons = [
+                f"{item.start}–{item.end} · {item.title} · {item.location}"
+                for item in day.lessons[:8]
+            ]
+            lines.extend([day.date, *(lessons or ["Занятий нет."])])
+            if len(day.lessons) > 8:
+                lines.append(
+                    f"Ещё занятий: {len(day.lessons) - 8}. Спросите расписание на эту дату."
+                )
+        lines.append(f"Источник: {week.source}.")
+        return AgentReply(
+            "\n".join(lines),
+            Decision("read", arguments="текущая неделя", reason="facts"),
+            facts=ScheduleFacts(schedules=(week,)),
+        )
+
+    async def _route(
+        self, session, owner, text, now, temperature, *, access=LAB2_ACCESS
+    ) -> AgentReply:
         try:
             catalog = await self.mcp.catalog()
         except DiscoveryError:
             catalog = None
-        tools = catalog.function_tools(AGENT_TOOLS) if catalog else ()
+        tools = catalog.function_tools(tool_rights(access)) if catalog else ()
+        if access.component is not Component.LAB2 and not tools:
+            return AgentReply(ERROR_MESSAGES["mcp_unavailable"], _reason("mcp_unavailable"))
         offered = {tool.name for tool in tools}
         zone = await session.connection.fetchval(
             "SELECT timezone FROM assistant_users WHERE user_id = $1", owner.user
@@ -250,6 +368,11 @@ class Agent:
                 return AgentReply(
                     rendered, Decision("clarify", outcome="clarify", reason="missing")
                 )
+            if access.component is not Component.LAB2:
+                return AgentReply(
+                    "Уточните запрос, чтобы я мог проверить данные.",
+                    Decision("clarify", outcome="clarify", reason="missing"),
+                )
             await session.save_turn(text, rendered)
             return AgentReply(rendered, Decision("respond"), markdown=True)
 
@@ -272,7 +395,7 @@ class Agent:
             requests = tuple(self._read_call(call) for call in calls)
         except ValidationError:
             return AgentReply(ERROR_MESSAGES["invalid_arguments"], _reason("invalid_arguments"))
-        return await self._read(session, owner, text, requests, calls, temperature)
+        return await self._read(session, owner, text, requests, calls, temperature, access=access)
 
     async def _text_decision(self, answer, context, temperature, offered) -> TextDecision:
         value = answer.strip()
@@ -363,14 +486,16 @@ class Agent:
         query = WeatherQuery if call.name == "get_weather" else ScheduleQuery
         return ReadCall(call.name, query.model_validate(call.arguments).model_dump())
 
-    async def _read(self, session, owner, text, requests, calls, temperature) -> AgentReply:
+    async def _read(
+        self, session, owner, text, requests, calls, temperature, *, access
+    ) -> AgentReply:
         names = tuple(request.name for request in requests)
         summary = "; ".join(
             f"дата {request.arguments['date']}" if request.name == "get_schedule" else "город"
             for request in requests
         )
         try:
-            results = await self.mcp.read(requests)
+            results = await self.mcp.read(requests, access=access)
             if len(results) != len(requests):
                 raise ToolDataError("mcp_invalid_result")
             models = []
@@ -426,12 +551,23 @@ class Agent:
         rendered = "\n\n".join(paragraphs)
         outcome = "clarify" if options else "failed" if failure_codes else "ok"
         reason = "ambiguous_city" if options else failure_codes[0] if failure_codes else "facts"
-        if outcome == "ok" and text:
+        if outcome == "ok" and text and access.component is Component.LAB2:
             await session.save_turn(text, rendered)
+        facts: Facts = EmptyFacts()
+        if access.component is Component.SCHEDULE and all(
+            isinstance(item, DailySchedule) for item in models
+        ):
+            facts = ScheduleFacts(schedules=tuple(models))
+        elif access.component is Component.LIFESTYLE and all(
+            isinstance(item, (WeatherCurrent, CityNotFound, AmbiguousCity)) for item in models
+        ):
+            facts = WeatherFacts(readings=tuple(models))
         return AgentReply(
             rendered,
             Decision("read", names, summary, "passed", outcome, reason),
             selection=options,
+            facts=facts,
+            executed=names,
         )
 
     async def _arrange_facts(self, calls, models, paragraphs, temperature):
@@ -480,7 +616,13 @@ class Agent:
         city, location_id = chosen
         now, timer = self.clock(), time.monotonic()
         reply = await self._read(
-            session, owner, "", (ReadCall("get_weather", {"city": city}, location_id),), (), 0.3
+            session,
+            owner,
+            "",
+            (ReadCall("get_weather", {"city": city}, location_id),),
+            (),
+            0.3,
+            access=Access(Component.LIFESTYLE, Intent.USER_QUERY),
         )
         await save_decision(
             session.connection, owner, now, int((time.monotonic() - timer) * 1000), reply.decision

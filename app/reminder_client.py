@@ -10,7 +10,9 @@ from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
+from app.access_policy import Access, require_tool, require_write
 from app.config import Settings
+from app.mcp_client import _discover
 from app.reminder_time import ReminderReceipt
 from app.reminders import AuthorizedReminder
 from app.tool_contracts import ToolDataError, ToolFailure
@@ -34,13 +36,15 @@ class ReminderMCPClient:
     def __init__(self, server: StdioServerParameters):
         self.server = server
 
-    async def consume(self, action: AuthorizedReminder) -> ReminderReceipt:
+    async def consume(self, action: AuthorizedReminder, *, access: Access) -> ReminderReceipt:
+        require_write(access)
         try:
             with open(os.devnull, "w", encoding="utf-8") as stderr:  # noqa: ASYNC230
                 async with stdio_client(self.server, errlog=stderr) as (read, write):
                     async with ClientSession(read, write) as session:
                         with anyio.fail_after(10):
-                            await session.initialize()
+                            catalog = await _discover(session)
+                            require_tool(catalog, access, "add_reminder")
                             result = await session.call_tool(
                                 "add_reminder", action.query.model_dump(), meta=action.metadata
                             )

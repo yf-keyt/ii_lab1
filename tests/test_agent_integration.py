@@ -20,6 +20,7 @@ from app.llm import Completion, LLMClient, ToolCall, ToolCallCompletion
 from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
+from app.supervisor import Router, Supervisor
 
 pytestmark = [
     pytest.mark.integration,
@@ -29,7 +30,8 @@ pytestmark = [
 ]
 
 
-async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(database):
+@pytest.mark.parametrize("routed", [False, True])
+async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(database, routed):
     settings, *_ = database
     async with await create_pool(settings) as pool:
         repository = Repository(pool, settings)
@@ -37,11 +39,17 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
         bot = Bot(settings.bot_token)
         bot.session = AsyncMock()
         client = AsyncMock(spec=LLMClient)
+        client.settings = settings
         mcp = MCPTools(server_parameters(settings))
         dialogue = Dialogue(client, settings)
         reminders = ReminderActions(pool, settings.bot_token)
         writer = ReminderMCPClient(reminder_server_parameters(settings))
-        agent = Agent(dialogue, mcp, reminders)
+        agent = Agent(
+            dialogue,
+            mcp,
+            reminders,
+            supervisor=Supervisor(Router(client)) if routed else None,
+        )
         dispatcher = Dispatcher()
         dispatcher.include_router(create_reminder_router(reminders, writer, pool))
         dispatcher.include_router(create_agent_router(repository, agent))
@@ -79,6 +87,23 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
             ]
 
         try:
+            route = (
+                [
+                    ToolCallCompletion(
+                        (
+                            ToolCall(
+                                "route",
+                                "select_route",
+                                {"target": "schedule", "confidence": 0.9, "reason": "schedule"},
+                            ),
+                        ),
+                        None,
+                        {},
+                    )
+                ]
+                if routed
+                else []
+            )
             assert (await send("/why"))[0].text == "Решений по вашим запросам пока нет."
             tools = (await send("/tools"))[0].text
             assert "Текущая погода Open-Meteo" in tools
@@ -86,6 +111,7 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
             assert "add_reminder" in tools and "нужно подтверждение" in tools
 
             client.complete_with_tools.side_effect = [
+                *route,
                 ToolCallCompletion(
                     (ToolCall("week1", "get_schedule", {"date": "2026-10-12"}),), None, {}
                 ),
@@ -103,9 +129,32 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
             await send("/tools")
             assert await last_decision(pool, bot.id, 41) == audit
 
+            if routed:
+                client.complete_with_tools.side_effect = [
+                    ToolCallCompletion(
+                        (
+                            ToolCall(
+                                "week-route",
+                                "select_route",
+                                {"target": "schedule", "confidence": 0.9, "reason": "week"},
+                            ),
+                        ),
+                        None,
+                        {},
+                    )
+                ]
+                messages = await send("Пары на текущую неделю", update=5)
+                assert "Расписание на неделю" in messages[0].text
+                assert "Источник:" in messages[-1].text
+                week_audit = await last_decision(pool, bot.id, 41)
+                assert week_audit["action"] == "read"
+                assert week_audit["tools"] == []
+                assert week_audit["arguments"] == "текущая неделя"
+
             await send("/timezone UTC")
             future = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0, tzinfo=None)
             client.complete_with_tools.side_effect = [
+                *route,
                 ToolCallCompletion(
                     (
                         ToolCall(

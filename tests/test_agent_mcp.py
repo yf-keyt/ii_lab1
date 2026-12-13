@@ -5,6 +5,7 @@ import pytest
 from mcp import StdioServerParameters
 
 from app import agent_mcp
+from app.access_policy import LAB2_ACCESS
 from app.agent_mcp import MCPTools, ReadCall
 from app.mcp_client import Catalog, DiscoveryError
 from app.mcp_server import TOOLS
@@ -45,8 +46,8 @@ async def test_transport_rejects_writes_and_oversized_batches(monkeypatch):
     spy = AsyncMock()
     monkeypatch.setattr(MCPTools, "_read", spy)
     client = MCPTools(StdioServerParameters(command="unused"))
+    with pytest.raises(ToolDataError, match="недоступна"):
+        await client.read((ReadCall("add_reminder", {}),), access=LAB2_ACCESS)
     with pytest.raises(ToolDataError, match="Аргументы"):
-        await client.read((ReadCall("add_reminder", {}),))
-    with pytest.raises(ToolDataError, match="Аргументы"):
-        await client.read((ReadCall("get_weather", {}),) * 3)
+        await client.read((ReadCall("get_weather", {}),) * 3, access=LAB2_ACCESS)
     spy.assert_not_awaited()

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anyio import to_thread
 from pydantic import AfterValidator, Field, StringConstraints, ValidationError, model_validator
@@ -72,6 +72,20 @@ class WeeklySchedule(ToolModel):
     source: Label
     timezone: str
     days: list[ScheduleDay] = Field(min_length=7, max_length=7)
+
+    @model_validator(mode="after")
+    def check_week(self) -> "WeeklySchedule":
+        try:
+            ZoneInfo(self.timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError("Invalid schedule timezone") from None
+        dates = [date.fromisoformat(day.date) for day in self.days]
+        start = dates[0]
+        if start.weekday() != 0 or any(
+            day.toordinal() != start.toordinal() + offset for offset, day in enumerate(dates)
+        ):
+            raise ValueError("Expected seven consecutive dates starting Monday")
+        return self
 
 
 class Schedule:

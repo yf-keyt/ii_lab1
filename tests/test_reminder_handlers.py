@@ -8,6 +8,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
+from app.access_policy import REMINDER_CONFIRMATION
 from app.handlers.reminders import create_reminder_router
 from app.reminder_client import ReminderMCPClient
 from app.reminder_time import ReminderQuery, ReminderReceipt
@@ -92,7 +93,7 @@ async def test_reminder_handler_uses_update_metadata_and_requires_callback(harne
 
     result = await dispatch(data=buttons[0].callback_data)
     actions.decide.assert_awaited_once_with(123456789, 41, identifier, confirm=True)
-    writer.consume.assert_awaited_once_with(issued)
+    writer.consume.assert_awaited_once_with(issued, access=REMINDER_CONFIRMATION)
     assert isinstance(result[0], AnswerCallbackQuery)
     assert str(receipt.reminder_id) in result[1].text
     assert "Напоминание сохранено." in result[1].text
