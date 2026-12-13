@@ -1,5 +1,7 @@
 import json
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -228,5 +230,9 @@ async def test_resource_reads_over_real_stdio_and_checks_live_catalog():
     result = await client.read_resource(WEEK, access=SCHEDULE)
     body = json.loads(result.contents[0].text)
     assert len(body["days"]) == 7
+    result = await client.read_resource(MATERIALS, access=KNOWLEDGE)
+    assert len(json.loads(result.contents[0].text)["documents"]) == 4
+    fixture = Path(__file__).with_name("fixtures") / "mcp_catalog_server.py"
+    missing = MCPTools(StdioServerParameters(command=sys.executable, args=[str(fixture)]))
     with pytest.raises(ToolDataError, match="Инструменты"):
-        await client.read_resource(MATERIALS, access=KNOWLEDGE)
+        await missing.read_resource(MATERIALS, access=KNOWLEDGE)

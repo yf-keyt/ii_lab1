@@ -13,6 +13,7 @@ from app.access_policy import (
     Intent,
     tool_rights,
 )
+from app.materials import MaterialReference
 from app.reminder_time import zone_for
 from app.schedule import DailySchedule, WeeklySchedule
 from app.tool_contracts import ToolDataError, ToolModel
@@ -76,13 +77,6 @@ class WeatherFacts(ToolModel):
     readings: tuple[WeatherCurrent | CityNotFound | AmbiguousCity, ...] = Field(
         min_length=1, max_length=2
     )
-
-
-class MaterialReference(ToolModel):
-    document_id: str = Field(min_length=1, max_length=128)
-    section_id: str = Field(min_length=1, max_length=128)
-    title: str = Field(min_length=1, max_length=200)
-    excerpt: str = Field(min_length=1, max_length=2000)
 
 
 class KnowledgeFacts(ToolModel):

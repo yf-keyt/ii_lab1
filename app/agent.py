@@ -2,15 +2,11 @@
 
 import asyncio
 import json
-import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
-from uuid import UUID
 
-from mcp.types import TextResourceContents
 from pydantic import Field, ValidationError
 
 from app.access_policy import LAB2_ACCESS, Access, Component, Intent, tool_rights
@@ -19,7 +15,6 @@ from app.agent_audit import (
     RequestOwner,
     consume_weather_choice,
     save_decision,
-    save_weather_choice,
 )
 from app.agent_contracts import (
     AgentRequest,
@@ -30,15 +25,24 @@ from app.agent_contracts import (
     WeatherFacts,
 )
 from app.agent_mcp import MAX_TOOL_CALLS, MCPTools, ReadCall
+from app.agent_reply import AgentReply, failure_decision
 from app.context import InputTooLong, build_context
 from app.dialogue import Dialogue
 from app.llm import Completion, FunctionTool, LLMError, ToolCall, ToolCallCompletion
 from app.mcp_client import DiscoveryError
 from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.prompts import PROMPTS
-from app.reminder_time import ReminderText, zone_for
-from app.reminders import Proposal, ReminderActions
-from app.schedule import WEEK_URI, DailySchedule, ScheduleQuery, WeeklySchedule
+from app.reminder_time import zone_for
+from app.reminders import ReminderActions
+from app.schedule import DailySchedule, ScheduleQuery
+from app.specialists import (
+    LIFESTYLE_PROMPT,
+    MATERIALS_NOT_FOUND,
+    SCHEDULE_PROMPT,
+    KnowledgeSpecialist,
+    LifestyleSpecialist,
+    ScheduleSpecialist,
+)
 from app.storage import UserSession
 from app.supervisor import Supervisor
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
@@ -64,7 +68,6 @@ SUMMARY_PROMPT = (
     '{"order":"original"} или {"order":"reverse"}. Не вызывай инструменты.'
 )
 MAX_RESULT_CONTEXT = 2400
-SELECTABLE_LOCATIONS = 8
 
 
 class TextDecision(ToolModel):
@@ -89,40 +92,6 @@ RECOVERY_PROMPT = (
 )
 
 
-class ReminderCandidate(ToolModel):
-    text: ReminderText
-    remind_at: str = Field(min_length=10, max_length=40)
-
-
-@dataclass(frozen=True)
-class WeatherSelection:
-    id: UUID
-    labels: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class AgentReply:
-    text: str
-    decision: Decision
-    proposal: Proposal | None = None
-    selection: WeatherSelection | None = None
-    markdown: bool = False
-    truncated: bool = False
-    facts: Facts = field(default_factory=EmptyFacts)
-    executed: tuple[str, ...] = ()
-
-
-def _reason(code: str, *, tool: str | None = None, argument: str = "") -> Decision:
-    return Decision(
-        "refused" if tool is None else "read",
-        (tool,) if tool else (),
-        argument,
-        "passed" if tool else "failed",
-        "unavailable" if code.endswith("unavailable") else "failed",
-        code,
-    )
-
-
 def _safe_content(value: str, system_prompt: str) -> str:
     if (
         not value.strip()
@@ -137,49 +106,6 @@ def _safe_content(value: str, system_prompt: str) -> str:
     return value
 
 
-def _draft_time(proposed: str, user_text: str) -> str:
-    # Only an offset actually present in the current request can disambiguate a local time.
-    explicit = re.findall(
-        r"(?<![0-9])(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?\s*(Z|[+-]\d\d:\d\d)", user_text
-    )
-    match = re.search(r"(Z|[+-]\d\d:\d\d)$", proposed)
-    if explicit and (not match or match[0] not in explicit):
-        raise ToolDataError("timezone_mismatch")
-    if match and not explicit:
-        return proposed[: match.start()]
-    return proposed
-
-
-def _place_label(place) -> str:
-    return ", ".join(
-        part for part in (place.name, place.country, place.region, place.district) if part
-    )
-
-
-def _facts(value: ToolModel) -> str:
-    if isinstance(value, WeatherCurrent):
-        return (
-            f"{_place_label(value.place)}. Температура {value.temperature_c:g} °C, "
-            f"код погоды {value.weather_code}, ветер {value.wind_speed:g} {value.wind_unit}.\n"
-            f"Время данных: {value.observed_at:%Y-%m-%d %H:%M} {value.timezone}. "
-            f"Источник: {value.source}."
-        )
-    if isinstance(value, CityNotFound):
-        return "Open-Meteo не нашёл город. Уточните название, страну или регион."
-    if isinstance(value, DailySchedule):
-        lines = [f"Расписание на {value.date} ({value.timezone})"]
-        lines.extend(
-            f"{lesson.start}–{lesson.end} · {lesson.title} · {lesson.location}"
-            for lesson in value.lessons
-        )
-        if not value.lessons:
-            lines.append("Занятий нет.")
-        return "\n".join([*lines, f"Источник: {value.source}."])
-    if isinstance(value, AmbiguousCity):
-        return "Найдено несколько одноимённых городов. Выберите вариант или уточните регион."
-    raise ValueError("Unsupported tool result")
-
-
 class Agent:
     def __init__(
         self,
@@ -192,7 +118,9 @@ class Agent:
     ) -> None:
         self.dialogue = dialogue
         self.mcp = mcp
-        self.reminders = reminders
+        self.schedule = ScheduleSpecialist(mcp, reminders)
+        self.knowledge = KnowledgeSpecialist(mcp, dialogue.client)
+        self.lifestyle = LifestyleSpecialist()
         self.clock = clock
         self.supervisor = supervisor
 
@@ -216,7 +144,7 @@ class Agent:
                 reply = await self._route(session, owner, text, started, preferences.temperature)
         except InputTooLong:
             reply = AgentReply(
-                "Сообщение слишком длинное для контекста. Сократите его.", _reason("long")
+                "Сообщение слишком длинное для контекста. Сократите его.", failure_decision("long")
             )
         except LLMError as exc:
             await save_decision(
@@ -224,7 +152,7 @@ class Agent:
                 owner,
                 started,
                 int((time.monotonic() - timer) * 1000),
-                _reason(f"llm_{exc.kind}"),
+                failure_decision(f"llm_{exc.kind}"),
             )
             raise
         await save_decision(
@@ -259,11 +187,9 @@ class Agent:
                 truncated=answer.finish_reason == "length",
             )
         if access.component is Component.KNOWLEDGE:
-            return AgentReply(
-                ERROR_MESSAGES["specialist_unavailable"], _reason("specialist_unavailable")
-            )
-        if assignment.decision.reason == "week":
-            reply = await self._week(access)
+            reply = await self.knowledge.run(request.text, access)
+        elif assignment.decision.reason == "week":
+            reply = await self.schedule.week(access)
         else:
             reply = await self._route(
                 session, owner, request.text, request.occurred_at, temperature, access=access
@@ -274,6 +200,8 @@ class Agent:
             status = "failed"
         elif outcome == "clarify":
             status = "needs_clarification"
+        elif reply.decision.reason == MATERIALS_NOT_FOUND:
+            status = "not_found"
         elif isinstance(reply.facts, WeatherFacts) and all(
             isinstance(reading, CityNotFound) for reading in reply.facts.readings
         ):
@@ -291,44 +219,12 @@ class Agent:
                 ),
             )
         except (ValidationError, ToolDataError):
-            return AgentReply(ERROR_MESSAGES["mcp_invalid_result"], _reason("mcp_invalid_result"))
+            return AgentReply(
+                ERROR_MESSAGES["mcp_invalid_result"], failure_decision("mcp_invalid_result")
+            )
         if outcome == "ok":
             await session.save_turn(request.text, reply.text)
         return reply
-
-    async def _week(self, access: Access) -> AgentReply:
-        try:
-            result = await self.mcp.read_resource(WEEK_URI, access=access)
-            if len(result.contents) != 1:
-                raise ToolDataError("mcp_invalid_result")
-            content = result.contents[0]
-            if (
-                not isinstance(content, TextResourceContents)
-                or str(content.uri) != WEEK_URI
-                or content.mime_type != "application/json"
-            ):
-                raise ToolDataError("mcp_invalid_result")
-            week = WeeklySchedule.model_validate_json(content.text)
-        except (ToolDataError, ValidationError) as exc:
-            code = exc.code if isinstance(exc, ToolDataError) else "mcp_invalid_result"
-            return AgentReply(ERROR_MESSAGES[code], _reason(code))
-        lines = [f"Расписание на неделю ({week.timezone})"]
-        for day in week.days:
-            lessons = [
-                f"{item.start}–{item.end} · {item.title} · {item.location}"
-                for item in day.lessons[:8]
-            ]
-            lines.extend([day.date, *(lessons or ["Занятий нет."])])
-            if len(day.lessons) > 8:
-                lines.append(
-                    f"Ещё занятий: {len(day.lessons) - 8}. Спросите расписание на эту дату."
-                )
-        lines.append(f"Источник: {week.source}.")
-        return AgentReply(
-            "\n".join(lines),
-            Decision("read", arguments="текущая неделя", reason="facts"),
-            facts=ScheduleFacts(schedules=(week,)),
-        )
 
     async def _route(
         self, session, owner, text, now, temperature, *, access=LAB2_ACCESS
@@ -339,7 +235,9 @@ class Agent:
             catalog = None
         tools = catalog.function_tools(tool_rights(access)) if catalog else ()
         if access.component is not Component.LAB2 and not tools:
-            return AgentReply(ERROR_MESSAGES["mcp_unavailable"], _reason("mcp_unavailable"))
+            return AgentReply(
+                ERROR_MESSAGES["mcp_unavailable"], failure_decision("mcp_unavailable")
+            )
         offered = {tool.name for tool in tools}
         zone = await session.connection.fetchval(
             "SELECT timezone FROM assistant_users WHERE user_id = $1", owner.user
@@ -349,6 +247,10 @@ class Agent:
             f"{PROMPTS['study']}\n\n{ROUTING_RULES}\n"
             f"Текущее время: {local_now.isoformat()}. Зона пользователя: {zone or 'не задана'}."
         )
+        if access.component is Component.SCHEDULE:
+            prompt = f"{SCHEDULE_PROMPT}\n{prompt}"
+        elif access.component is Component.LIFESTYLE:
+            prompt = f"{LIFESTYLE_PROMPT}\n{prompt}"
         settings = self.dialogue.settings
         context = build_context(
             PROMPTS["study"],
@@ -362,7 +264,9 @@ class Agent:
         if isinstance(answer, Completion):
             result = await self._text_decision(answer.text, context, temperature, offered)
             if result.action == "unavailable":
-                return AgentReply(ERROR_MESSAGES["mcp_unavailable"], _reason("mcp_unavailable"))
+                return AgentReply(
+                    ERROR_MESSAGES["mcp_unavailable"], failure_decision("mcp_unavailable")
+                )
             rendered = _safe_content(result.message, prompt)
             if result.action == "clarify":
                 return AgentReply(
@@ -378,7 +282,9 @@ class Agent:
 
         calls = answer.calls
         if not calls or any(call.name not in offered for call in calls):
-            return AgentReply(ERROR_MESSAGES["invalid_arguments"], _reason("invalid_arguments"))
+            return AgentReply(
+                ERROR_MESSAGES["invalid_arguments"], failure_decision("invalid_arguments")
+            )
         if len(calls) > MAX_TOOL_CALLS:
             return AgentReply(
                 "За один запрос доступны не более двух вызовов. Разделите запрос.",
@@ -390,11 +296,13 @@ class Agent:
                     "Отправьте запрос на напоминание отдельно.",
                     Decision("clarify", outcome="clarify", reason="mixed"),
                 )
-            return await self._prepare(session, owner, text, calls[0])
+            return await self.schedule.prepare(session, owner, text, calls[0], access)
         try:
             requests = tuple(self._read_call(call) for call in calls)
         except ValidationError:
-            return AgentReply(ERROR_MESSAGES["invalid_arguments"], _reason("invalid_arguments"))
+            return AgentReply(
+                ERROR_MESSAGES["invalid_arguments"], failure_decision("invalid_arguments")
+            )
         return await self._read(session, owner, text, requests, calls, temperature, access=access)
 
     async def _text_decision(self, answer, context, temperature, offered) -> TextDecision:
@@ -429,57 +337,6 @@ class Agent:
             return TextDecision.model_validate(result.calls[0].arguments)
         except (ValidationError, ValueError):
             raise LLMError("invalid") from None
-
-    async def _prepare(self, session, owner, text: str, call: ToolCall) -> AgentReply:
-        try:
-            draft = ReminderCandidate.model_validate(call.arguments)
-            if re.search(
-                r"\b(?:утром|дн[её]м|вечером|ночью)\b", text, re.IGNORECASE
-            ) and not re.search(
-                r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\bв\s+(?:[01]?\d|2[0-3])\b"
-                r"|\b(?:полдень|полночь|через)\b",
-                text,
-                re.IGNORECASE,
-            ):
-                return AgentReply(
-                    "Во сколько напомнить?",
-                    Decision(
-                        "clarify",
-                        ("add_reminder",),
-                        verification="failed",
-                        outcome="clarify",
-                        reason="missing",
-                    ),
-                )
-            moment = _draft_time(draft.remind_at, text)
-            proposal = await self.reminders.prepare_on(
-                session.connection, owner.bot, owner.update, owner.user, draft.text, moment
-            )
-            if proposal.state != "pending":
-                raise ToolDataError(
-                    "confirmation_expired" if proposal.state == "expired" else "confirmation_denied"
-                )
-        except (ValidationError, ToolDataError) as exc:
-            code = exc.code if isinstance(exc, ToolDataError) else "invalid_arguments"
-            return AgentReply(
-                ERROR_MESSAGES[code],
-                Decision(
-                    "clarify",
-                    ("add_reminder",),
-                    verification="failed",
-                    outcome="clarify",
-                    reason=code,
-                ),
-            )
-        decision = Decision(
-            "prepare",
-            ("add_reminder",),
-            proposal.remind_at.isoformat(),
-            "passed",
-            "pending",
-            "confirmation",
-        )
-        return AgentReply("", decision, proposal=proposal)
 
     @staticmethod
     def _read_call(call: ToolCall) -> ReadCall:
@@ -537,14 +394,16 @@ class Agent:
             if isinstance(value, ToolFailure):
                 failure_codes.append(value.code)
                 paragraphs.append(ERROR_MESSAGES[value.code])
+            elif isinstance(value, DailySchedule):
+                paragraphs.append(self.schedule.render(value))
             else:
-                paragraphs.append(_facts(value))
-            if isinstance(value, AmbiguousCity) and options is None:
-                candidates = value.candidates[:SELECTABLE_LOCATIONS]
-                identifier = await save_weather_choice(
-                    session.connection, owner, request.arguments["city"], [p.id for p in candidates]
+                paragraphs.append(
+                    self.lifestyle.render(value, advise=access.component is Component.LIFESTYLE)
                 )
-                options = WeatherSelection(identifier, tuple(_place_label(p) for p in candidates))
+            if isinstance(value, AmbiguousCity) and options is None:
+                options = await self.lifestyle.offer_places(
+                    session, owner, request.arguments["city"], value
+                )
 
         if calls and not failure_codes:
             paragraphs = await self._arrange_facts(calls, models, paragraphs, temperature)

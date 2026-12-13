@@ -23,6 +23,7 @@ def reminder_server_parameters(settings: Settings) -> StdioServerParameters:
         command=sys.executable,
         args=["-m", "app.mcp_server"],
         env={
+            "MCP_REMINDER_WRITER": "1",
             "POSTGRES_HOST": settings.postgres_host,
             "POSTGRES_PORT": str(settings.postgres_port),
             "POSTGRES_DB": settings.postgres_db,

@@ -12,6 +12,7 @@ from test_weather import OTHER_KAZAN
 from test_weather import weather_api as weather_api
 
 from app import weather as weather_module
+from app.materials import MATERIALS_URI, SEARCH_TOOL, MaterialCatalog, load_corpus
 from app.schedule import WEEK_URI
 
 
@@ -32,14 +33,18 @@ async def test_real_stdio_server_lists_tools_and_week_and_serves_schedule(tmp_pa
     path = write_schedule(tmp_path / "schedule.json", [{"date": "2026-10-12", "lessons": [LESSON]}])
     async with connect(path) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        assert set(tools) == {"get_weather", "get_schedule", "add_reminder"}
+        assert set(tools) == {"get_weather", "get_schedule", "add_reminder", SEARCH_TOOL}
         for tool in tools.values():
             assert tool.annotations.read_only_hint is (tool.name != "add_reminder")
             Draft202012Validator.check_schema(tool.input_schema)
             Draft202012Validator.check_schema(tool.output_schema)
         assert [resource.uri for resource in (await client.list_resources()).resources] == [
-            WEEK_URI
+            WEEK_URI,
+            MATERIALS_URI,
         ]
+        materials = (await client.read_resource(MATERIALS_URI)).contents[0]
+        assert materials.mime_type == "application/json"
+        assert MaterialCatalog.model_validate_json(materials.text) == load_corpus().catalog
 
         result = await client.call_tool("get_schedule", {"date": "2026-10-12"})
         assert not result.is_error
@@ -76,6 +81,10 @@ async def test_real_stdio_server_returns_structured_failures_without_input_leaks
             ("get_weather", {"city": "Казань", "url": "private-value"}, "invalid_arguments"),
             ("get_weather", {"city": " "}, "invalid_arguments"),
             ("get_weather", {}, "invalid_arguments"),
+            (SEARCH_TOOL, {"query": "MCP", "path": str(missing_path)}, "invalid_arguments"),
+            (SEARCH_TOOL, {"query": "MCP", "limit": True}, "invalid_arguments"),
+            (SEARCH_TOOL, {"query": "MCP", "limit": 6}, "invalid_arguments"),
+            (SEARCH_TOOL, {"query": "MCP"}, "materials_unavailable"),
             ("missing_tool", {}, "unknown_tool"),
         ):
             result = await client.call_tool(name, args)

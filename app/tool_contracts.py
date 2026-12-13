@@ -23,7 +23,8 @@ ErrorCode = Literal[
     "mcp_unavailable",
     "mcp_invalid_result",
     "access_denied",
-    "specialist_unavailable",
+    "materials_unavailable",
+    "materials_invalid_data",
 ]
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -46,7 +47,8 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "mcp_unavailable": "Инструменты сейчас недоступны. Попробуйте позже.",
     "mcp_invalid_result": "Инструмент вернул некорректные данные. Попробуйте позже.",
     "access_denied": "Эта операция недоступна в выбранном режиме.",
-    "specialist_unavailable": "Поиск по учебным материалам пока недоступен.",
+    "materials_unavailable": "Поиск по учебным материалам сейчас недоступен.",
+    "materials_invalid_data": "Данные учебных материалов не прошли проверку.",
 }
 
 

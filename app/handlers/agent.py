@@ -7,13 +7,15 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
-from app.agent import SELECTABLE_LOCATIONS, Agent, AgentReply
+from app.agent import Agent
 from app.agent_audit import RequestOwner, last_decision
 from app.agent_mcp import AGENT_TOOLS
+from app.agent_reply import AgentReply
 from app.formatting import render_answer
 from app.handlers.reminders import DB_ERRORS, show_proposal
 from app.mcp_client import DiscoveryError
 from app.reminder_time import zone_for
+from app.specialists import MATERIALS_NOT_FOUND, SELECTABLE_LOCATIONS
 from app.storage import BusyError, Repository
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError
 
@@ -46,6 +48,7 @@ REASONS = {
     "long": "превышен предел контекста",
     "confirmed": "владелец подтвердил запись",
     "cancelled": "владелец отменил подготовку",
+    MATERIALS_NOT_FOUND: "подходящие материалы не найдены",
 }
 
 

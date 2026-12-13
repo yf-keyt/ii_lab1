@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from mcp import types
 
-from app.agent import Agent, _draft_time
+from app.agent import Agent
 from app.agent_audit import RequestOwner
 from app.agent_mcp import MCPTools
 from app.config import Settings
@@ -15,6 +15,7 @@ from app.mcp_client import Catalog, DiscoveryError
 from app.mcp_server import TOOLS
 from app.prompts import PROMPTS
 from app.reminders import Proposal, ReminderActions
+from app.specialists import draft_time
 from app.storage import Preferences
 from app.tool_contracts import ToolDataError
 
@@ -159,7 +160,7 @@ async def test_rejects_all_invalid_or_oversized_batches_before_calls(harness, to
     response = await agent.respond(session, OWNER, "Запрос")
     assert response.decision.reason == reason
     agent.mcp.read.assert_not_awaited()
-    agent.reminders.prepare_on.assert_not_awaited()
+    agent.schedule.reminders.prepare_on.assert_not_awaited()
 
 
 @pytest.mark.parametrize("amount", [1, 2])
@@ -182,7 +183,7 @@ async def test_reads_real_facts_and_denies_an_injected_third_call(harness, amoun
     batch = agent.mcp.read.call_args.args[0]
     assert len(batch) == amount
     agent.mcp.read.assert_awaited_once()
-    agent.reminders.prepare_on.assert_not_awaited()
+    agent.schedule.reminders.prepare_on.assert_not_awaited()
     messages, _, offered = llm.complete_with_tools.call_args.args
     assert {message["tool_call_id"] for message in messages if message["role"] == "tool"} == {
         tool.id for tool in tools
@@ -225,7 +226,7 @@ async def test_free_text_reminder_only_prepares_with_trusted_owner(harness):
 
     agent, session = harness
     proposed = Proposal(uuid4(), "чувствительный текст", TIME, "Europe/Moscow", "pending")
-    agent.reminders.prepare_on.return_value = proposed
+    agent.schedule.reminders.prepare_on.return_value = proposed
     agent.dialogue.client.complete_with_tools.return_value = calls(
         ToolCall(
             "r", "add_reminder", {"text": proposed.text, "remind_at": "2026-10-13T18:30+03:00"}
@@ -233,24 +234,24 @@ async def test_free_text_reminder_only_prepares_with_trusted_owner(harness):
     )
     reply = await agent.respond(session, OWNER, "Напомни завтра в 18:30")
     assert reply.proposal == proposed
-    agent.reminders.prepare_on.assert_awaited_once_with(
+    agent.schedule.reminders.prepare_on.assert_awaited_once_with(
         session.connection, OWNER.bot, OWNER.update, OWNER.user, proposed.text, "2026-10-13T18:30"
     )
     assert all(proposed.text not in str(arg) for arg in session.connection.execute.call_args.args)
     agent.mcp.read.assert_not_awaited()
 
-    agent.reminders.prepare_on.side_effect = ToolDataError("reminder_past")
+    agent.schedule.reminders.prepare_on.side_effect = ToolDataError("reminder_past")
     refused = await agent.respond(session, OWNER, "Напомни вчера")
     assert refused.decision.reason == "reminder_past"
     assert refused.proposal is None
 
 
 def test_reminder_offset_must_come_from_original_request():
-    assert _draft_time("2026-10-13T18:30+03:00", "2026-10-13T18:30+03:00") == (
+    assert draft_time("2026-10-13T18:30+03:00", "2026-10-13T18:30+03:00") == (
         "2026-10-13T18:30+03:00"
     )
     with pytest.raises(ToolDataError, match="Смещение"):
-        _draft_time("2026-10-13T18:30+02:00", "2026-10-13T18:30+03:00")
+        draft_time("2026-10-13T18:30+02:00", "2026-10-13T18:30+03:00")
 
 
 async def test_weather_choice_sends_selection_only_through_trusted_metadata(harness):
@@ -352,4 +353,4 @@ async def test_model_cannot_set_an_hour_for_vague_evening_reminder(harness):
     reply = await agent.respond(session, OWNER, "Напомни вечером про лабораторную")
     assert reply.text == "Во сколько напомнить?"
     assert reply.decision.action == "clarify"
-    agent.reminders.prepare_on.assert_not_awaited()
+    agent.schedule.reminders.prepare_on.assert_not_awaited()

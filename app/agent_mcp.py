@@ -31,6 +31,11 @@ def server_parameters(settings: Settings) -> StdioServerParameters:
         env={
             "SCHEDULE_PATH": settings.schedule_path,
             "SCHEDULE_TIMEZONE": settings.schedule_timezone,
+            "POSTGRES_HOST": settings.postgres_host,
+            "POSTGRES_PORT": str(settings.postgres_port),
+            "POSTGRES_DB": settings.postgres_db,
+            "POSTGRES_USER": settings.mcp_postgres_user or settings.postgres_user,
+            "POSTGRES_PASSWORD": settings.mcp_postgres_password or settings.postgres_password,
         },
     )
 
@@ -133,7 +138,9 @@ class MCPTools:
             with anyio.fail_after(10):
                 async with self._slots:
                     return await self._read_resource(uri, access)
-        except ToolDataError:
+        except ToolDataError as exc:
+            if exc.code == "mcp_unavailable":
+                self._expires = 0
             raise
         except (MCPError, TimeoutError, OSError, ValueError, RuntimeError, ExceptionGroup):
             self._expires = 0
@@ -151,7 +158,17 @@ class MCPTools:
                     except ToolDataError as exc:
                         failure = exc
                     else:
-                        result = await session.read_resource(uri)
+                        try:
+                            result = await session.read_resource(uri)
+                        except MCPError as exc:
+                            data = exc.data
+                            if (
+                                isinstance(data, dict)
+                                and data.get("code") == "materials_invalid_data"
+                            ):
+                                failure = ToolDataError("materials_invalid_data")
+                            else:
+                                failure = ToolDataError("mcp_unavailable")
         if failure is not None:
             raise failure
         if (

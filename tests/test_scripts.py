@@ -254,6 +254,13 @@ def test_deploy_archive_never_contains_env_or_keys(tmp_path):
     (tmp_path / "app").mkdir()
     (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
     (tmp_path / "app" / ".env").write_text("SECRET=yes", encoding="utf-8")
+    (tmp_path / "app" / "migrations").mkdir()
+    (tmp_path / "app" / "migrations" / "006_materials.sql").write_text("SELECT 1;")
+    (tmp_path / "app" / "migrations" / "private.sql").write_text("custom")
+    (tmp_path / "app" / "data" / "materials").mkdir(parents=True)
+    (tmp_path / "app" / "data" / "materials" / "mcp.md").write_text("# MCP")
+    (tmp_path / "app" / "data" / "schedule.example.json").write_text("{}")
+    (tmp_path / "app" / "data" / "personal-schedule.json").write_text("{}")
     (tmp_path / ".env.cloud").write_text("SECRET=yes", encoding="utf-8")
     (tmp_path / ".deploy").mkdir()
     (tmp_path / ".deploy" / "id_ed25519").write_text("PRIVATE", encoding="utf-8")
@@ -262,7 +269,12 @@ def test_deploy_archive_never_contains_env_or_keys(tmp_path):
     with tarfile.open(path) as archive:
         names = archive.getnames()
     # Assert
-    assert "app/__init__.py" in names
+    assert set(names) == {
+        "app/__init__.py",
+        "app/migrations/006_materials.sql",
+        "app/data/materials/mcp.md",
+        "app/data/schedule.example.json",
+    }
     assert all(".env" not in n and "id_ed25519" not in n for n in names)
 
 

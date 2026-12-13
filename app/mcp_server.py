@@ -1,6 +1,7 @@
 """Собственный stdio MCP-сервер инструментов чтения."""
 
 import asyncio
+import os
 import sys
 from typing import Annotated
 
@@ -13,6 +14,14 @@ from pydantic import Field, TypeAdapter, ValidationError
 
 from app.config import ConfigError, ReminderDatabase, ScheduleSettings
 from app.db import create_pool
+from app.materials import (
+    MATERIALS_URI,
+    SEARCH_TOOL,
+    MaterialQuery,
+    MaterialSearchResult,
+    load_corpus,
+    search_materials,
+)
 from app.reminder_time import ReminderQuery, ReminderReceipt
 from app.reminders import ReminderWriter
 from app.schedule import WEEK_URI, DailySchedule, Schedule, ScheduleQuery
@@ -29,6 +38,9 @@ WEATHER_OUTPUT = TypeAdapter(
 SCHEDULE_OUTPUT = TypeAdapter(Annotated[DailySchedule | ToolFailure, Field(discriminator="status")])
 REMINDER_OUTPUT = TypeAdapter(
     Annotated[ReminderReceipt | ToolFailure, Field(discriminator="status")]
+)
+MATERIALS_OUTPUT = TypeAdapter(
+    Annotated[MaterialSearchResult | ToolFailure, Field(discriminator="status")]
 )
 
 TOOLS = (
@@ -57,11 +69,24 @@ TOOLS = (
             readOnlyHint=False, idempotentHint=True, openWorldHint=False
         ),
     ),
+    types.Tool(
+        name=SEARCH_TOOL,
+        description="Найти разделы в локальных учебных материалах.",
+        inputSchema=MaterialQuery.model_json_schema(),
+        outputSchema={"type": "object", **MATERIALS_OUTPUT.json_schema()},
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    ),
 )
 WEEK_RESOURCE = types.Resource(
     name="Расписание на текущую неделю",
     description="Семь календарных дней, с понедельника по воскресенье в зоне расписания.",
     uri=WEEK_URI,
+    mimeType="application/json",
+)
+MATERIALS_RESOURCE = types.Resource(
+    name="Каталог учебных материалов",
+    description="Версия корпуса, документы и диапазоны строк разделов.",
+    uri=MATERIALS_URI,
     mimeType="application/json",
 )
 
@@ -76,7 +101,12 @@ def _result(value: ToolModel) -> types.CallToolResult:
     return types.CallToolResult(content=[], structuredContent=value.model_dump(mode="json"))
 
 
-def create_server(weather: Weather, schedule: Schedule, writer: ReminderWriter | None) -> Server:
+def create_server(
+    weather: Weather,
+    schedule: Schedule,
+    writer: ReminderWriter | None,
+    database: ReminderDatabase | None = None,
+) -> Server:
     async def list_tools(_, __):
         return types.ListToolsResult(tools=list(TOOLS))
 
@@ -91,6 +121,10 @@ def create_server(weather: Weather, schedule: Schedule, writer: ReminderWriter |
                 )
             elif params.name == "get_schedule":
                 result = await schedule.on_date(ScheduleQuery.model_validate(params.arguments))
+            elif params.name == SEARCH_TOOL:
+                result = await search_materials(
+                    database, MaterialQuery.model_validate(params.arguments)
+                )
             elif params.name == "add_reminder":
                 query = ReminderQuery.model_validate(params.arguments)
                 if writer is None:
@@ -107,21 +141,23 @@ def create_server(weather: Weather, schedule: Schedule, writer: ReminderWriter |
         return _result(result)
 
     async def list_resources(_, __):
-        return types.ListResourcesResult(resources=[WEEK_RESOURCE])
+        return types.ListResourcesResult(resources=[WEEK_RESOURCE, MATERIALS_RESOURCE])
 
     async def read_resource(_, params: types.ReadResourceRequestParams):
-        if params.uri != WEEK_URI:
+        if params.uri not in {WEEK_URI, MATERIALS_URI}:
             raise MCPError(RESOURCE_NOT_FOUND, "Ресурс не опубликован на сервере.")
         try:
-            week = await schedule.current_week()
+            body = (
+                await schedule.current_week() if params.uri == WEEK_URI else load_corpus().catalog
+            )
         except ToolDataError as exc:
             raise MCPError(types.INTERNAL_ERROR, str(exc), {"code": exc.code}) from None
         return types.ReadResourceResult(
             contents=[
                 types.TextResourceContents(
-                    uri=WEEK_URI,
+                    uri=params.uri,
                     mimeType="application/json",
-                    text=week.model_dump_json(),
+                    text=body.model_dump_json(),
                 )
             ]
         )
@@ -135,14 +171,17 @@ def create_server(weather: Weather, schedule: Schedule, writer: ReminderWriter |
     )
 
 
-async def serve(settings: ScheduleSettings, database: ReminderDatabase | None) -> None:
-    pool = await create_pool(database) if database else None
+async def serve(
+    settings: ScheduleSettings, database: ReminderDatabase | None, *, allow_write: bool
+) -> None:
+    pool = await create_pool(database) if database and allow_write else None
     try:
         async with ClientSession() as session, stdio_server() as (read, write):
             server = create_server(
                 Weather(session),
                 Schedule(settings.path, settings.timezone),
                 ReminderWriter(pool) if pool else None,
+                database,
             )
             await server.run(read, write, server.create_initialization_options())
     finally:
@@ -157,7 +196,7 @@ def main() -> int:
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    asyncio.run(serve(settings, database))
+    asyncio.run(serve(settings, database, allow_write=os.environ.get("MCP_REMINDER_WRITER") == "1"))
     return 0
 
 

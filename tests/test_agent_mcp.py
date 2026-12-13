@@ -39,6 +39,7 @@ async def test_catalog_cache_expires_and_recovers_after_disconnect(monkeypatch, 
     assert [tool.name for tool in (await client.catalog()).tools] == [
         "get_schedule",
         "add_reminder",
+        "search_materials",
     ]
 
 

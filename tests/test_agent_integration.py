@@ -151,6 +151,45 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
                 assert week_audit["tools"] == []
                 assert week_audit["arguments"] == "текущая неделя"
 
+                client.complete_with_tools.side_effect = [
+                    ToolCallCompletion(
+                        (
+                            ToolCall(
+                                "materials-route",
+                                "select_route",
+                                {"target": "knowledge", "confidence": 0.9, "reason": "materials"},
+                            ),
+                        ),
+                        None,
+                        {},
+                    ),
+                    ToolCallCompletion(
+                        (
+                            ToolCall(
+                                "search",
+                                "search_materials",
+                                {"query": "назначение MCP", "limit": 1},
+                            ),
+                        ),
+                        None,
+                        {},
+                    ),
+                ]
+                messages = await send(
+                    "По учебным материалам объясни назначение MCP. МАРКЕР", update=6
+                )
+                assert "MCP (Model Context Protocol)" in messages[0].text
+                assert any(
+                    entity.url.endswith("/mcp.md#L4-L6")
+                    for message in messages
+                    for entity in message.entities
+                    if entity.url
+                )
+                materials_audit = await last_decision(pool, bot.id, 41)
+                assert materials_audit["tools"] == ["search_materials"]
+                assert "МАРКЕР" not in str(materials_audit)
+                assert "поиск по локальному корпусу" in (await send("/why"))[0].text
+
             await send("/timezone UTC")
             future = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0, tzinfo=None)
             client.complete_with_tools.side_effect = [
