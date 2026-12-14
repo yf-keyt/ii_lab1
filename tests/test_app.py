@@ -184,3 +184,14 @@ def test_log_filter_redacts_secrets_and_exception():
     # Assert
     assert all(secret not in rendered for secret in (TOKEN, "db-secret", "proxy-secret"))
     assert "ValueError" in rendered
+
+
+def test_submission_model_default_and_explicit_experiment_override(settings, tmp_path):
+    assert settings.llm_model == "nvidia/nemotron-3.5-super-vl:free"
+    original_model = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    path = tmp_path / ".env"
+    path.write_text(
+        f"BOT_TOKEN={TOKEN}\nPOSTGRES_PASSWORD=db\nLLM_MODEL={original_model}\n",
+        encoding="utf-8",
+    )
+    assert Settings.load(path, environ={}, require_llm=False).llm_model == original_model

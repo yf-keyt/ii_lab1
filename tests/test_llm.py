@@ -65,7 +65,7 @@ async def test_exact_http_payload_and_usage(endpoint):
         (
             "Bearer fake-key",
             {
-                "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "model": "nvidia/nemotron-3.5-super-vl:free",
                 "messages": messages,
                 "temperature": 0.0,
                 "max_tokens": 2048,

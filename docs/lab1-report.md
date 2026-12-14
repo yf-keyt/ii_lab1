@@ -12,7 +12,7 @@ Telegram до и после перезапуска. Эксперимент из 
 ## Цель и архитектура
 
 AI-ассистент студента: объяснение программирования, перевод на заданный язык,
-ревью кода. Провайдер OpenRouter; модель по умолчанию `nvidia/nemotron-3-ultra-550b-a55b:free`.
+ревью кода. Провайдер OpenRouter. В финальной версии модель по умолчанию — `nvidia/nemotron-3.5-super-vl:free`. Эксперимент из 12 запусков проведён на `nvidia/nemotron-3-ultra-550b-a55b:free`.
 Рассуждения модели отключены через `reasoning.enabled=false`, чтобы бюджет
 генерации расходовался на пользовательский ответ.
 Доступность подтверждена реальными тестовыми вызовами 30.10.2026.
@@ -229,10 +229,25 @@ env -u RUN_LLM_EXPERIMENT RUN_INTEGRATION=1 .venv/bin/python -m pytest -q -rs
 формата и pip check прошли. В этом прогоне отказ модели и длинный ответ
 проверены через обработчик с управляемыми подменами.
 
-Исходная сдаваемая версия помечена тегом `lab1`. Повторная проверка и
-исправление относятся к локальной ветке `lab1-reproduction` после этого тега.
+## Финальная проверка
+
+При потере связи с Telegram прежний `/health` продолжал возвращать HTTP 200.
+В финальной версии готовность зависит от недавнего успешного `getUpdates`,
+включая пустой ответ. Таймаут запроса ограничен 20 секундами, после сбоя
+polling возобновляется с паузой. Тесты проверяют отказ и восстановление.
+
+Финальный прогон с PostgreSQL — 115 тестов прошли, один отдельный живой
+эксперимент пропущен. Для повторения используйте `RUN_INTEGRATION=1 python -m pytest -q`.
+
+После таймаутов Nemotron Ultra в рабочей конфигурации выбрана бесплатная
+Nemotron 3.5 Super VL. Она ответила на восемь проверочных запросов за 0,7–5,3 с,
+включая проверку контекста, перевод и ревью. В части ответов модель объяснила
+GRASP без буквальной расшифровки. Бесплатный провайдер может превышать
+таймаут или отклонять запросы при исчерпании квоты.
+
 [Репозиторий](https://github.com/yf-keyt/ii_lab1) ·
-[исходный тег lab1](https://github.com/yf-keyt/ii_lab1/tree/lab1).
+[сдаваемый тег lab1-final](https://github.com/yf-keyt/ii_lab1/tree/refs/tags/lab1-final) ·
+[исходный тег lab1](https://github.com/yf-keyt/ii_lab1/tree/refs/tags/lab1).
 
 ## Тексты системных инструкций
 
@@ -258,3 +273,4 @@ env -u RUN_LLM_EXPERIMENT RUN_INTEGRATION=1 .venv/bin/python -m pytest -q -rs
 - https://openrouter.ai/docs/api/reference/overview
 - https://openrouter.ai/collections/free-models
 - https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free
+- https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free

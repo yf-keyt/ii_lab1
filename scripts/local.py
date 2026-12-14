@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values, set_key
 
-from app.config import ConfigError, Settings
+from app.config import DEFAULT_LLM_MODEL, ConfigError, Settings
 from app.db import create_pool
 from scripts.common import CommandError, private_write, run_command
 
@@ -36,7 +36,7 @@ def prepare_env(
         "LOG_LEVEL": "INFO",
         "HEALTH_PORT": "8080",
         "LLM_BASE_URL": "https://openrouter.ai/api/v1",
-        "LLM_MODEL": "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "LLM_MODEL": DEFAULT_LLM_MODEL,
     }
     for key, default in defaults.items():
         if not values.get(key):

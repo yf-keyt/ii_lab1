@@ -12,6 +12,7 @@
 
 - OpenRouter, модель `nvidia/nemotron-3-ultra-550b-a55b:free`; фактически выбранная модель должна оставаться
   одинаковой во всех 12 запусках.
+- Для повтора этой серии явно задайте `LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free` в локальном `.env`.
 - Режим `/study`; точная системная инструкция из `app/prompts.py`.
 - `LLM_REASONING_EFFORT=none` (reasoning отключён), `LLM_MAX_OUTPUT_TOKENS=2048`.
 - Иные параметры случайности не передаются. История перед каждым запуском сбрасывается.

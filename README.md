@@ -1,7 +1,8 @@
 # AI-ассистент студента: лабораторная № 1
 
 Telegram-бот с OpenRouter Chat Completions, тремя режимами и постоянным контекстом в PostgreSQL.
-Модель по умолчанию: `nvidia/nemotron-3-ultra-550b-a55b:free`; режим `/study`, temperature `0.3`.
+Модель по умолчанию — `nvidia/nemotron-3.5-super-vl:free`, режим — `/study`, temperature — `0.3`.
+Для сдачи используйте тег `lab1-final`.
 
 Команды: `/start`, `/study`, `/translate`, `/review`, `/settings`, `/settings 0.7`, `/reset`.
 Язык перевода задаётся явно: `/translate en`, `/translate немецкий` или префиксом
@@ -22,7 +23,7 @@ Telegram-бот с OpenRouter Chat Completions, тремя режимами и �
 |---|---|---|
 | `LLM_BASE_URL` | `https://openrouter.ai/api/v1` | HTTPS API без реквизитов в URL |
 | `LLM_API_KEY` | обязательно | API-ключ OpenRouter |
-| `LLM_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Идентификатор модели |
+| `LLM_MODEL` | `nvidia/nemotron-3.5-super-vl:free` | Идентификатор модели |
 | `LLM_REASONING_EFFORT` | `none` | Отключить reasoning; low/medium/high для моделей с поддержкой; пусто — не передавать |
 | `LLM_TIMEOUT` | `45` | Таймаут, секунды |
 | `LLM_MAX_OUTPUT_TOKENS` | `2048` | Лимит генерации, включая reasoning |

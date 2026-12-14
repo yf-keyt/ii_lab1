@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 from aiogram.utils.token import TokenValidationError, validate_token
 from dotenv import dotenv_values
 
+DEFAULT_LLM_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+
 
 class ConfigError(ValueError):
     """Ошибка настройки без секретных значений в сообщении."""
@@ -27,7 +29,7 @@ class Settings:
     health_port: int = 8080
     llm_api_key: str = field(default="", repr=False)
     llm_base_url: str = "https://openrouter.ai/api/v1"
-    llm_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    llm_model: str = DEFAULT_LLM_MODEL
     llm_reasoning_effort: str = "none"
     llm_timeout: int = 45
     llm_max_output_tokens: int = 2048
@@ -116,7 +118,7 @@ class Settings:
                 raise ValueError
         except ValueError:
             raise ConfigError("LLM_BASE_URL: нужен HTTPS URL без реквизитов и query.") from None
-        model = value("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
+        model = value("LLM_MODEL", DEFAULT_LLM_MODEL)
         effort = values.get("LLM_REASONING_EFFORT", "none") or ""
         if effort not in {"", "none", "low", "medium", "high"}:
             raise ConfigError("LLM_REASONING_EFFORT: none, low, medium, high или пустое значение.")
