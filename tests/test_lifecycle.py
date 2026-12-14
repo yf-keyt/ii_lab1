@@ -1,11 +1,16 @@
 import asyncio
+from time import monotonic
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.methods import GetMe, GetUpdates, GetWebhookInfo
+from aiogram.types import User, WebhookInfo
 from aiohttp import ClientSession
 
 from app.config import Settings
 from app.health import HealthState, start_health_server
+from app.telegram import POLL_HEALTH_GRACE, POLL_REQUEST_TIMEOUT, PollingMonitor, create_bot
 
 
 async def test_handler_cancellation_completes_before_tracker_close_returns():
@@ -43,6 +48,7 @@ async def test_http_health_returns_503_then_200(unused_tcp_port):
             async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
                 assert response.status == 503
             state.initialized, state.polling_task = True, task
+            state.polling.last_success_at = monotonic()
             async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
                 assert response.status == 200
                 assert await response.json() == {
@@ -54,6 +60,94 @@ async def test_http_health_returns_503_then_200(unused_tcp_port):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await runner.cleanup()
+
+
+async def test_http_health_tracks_real_dispatcher_polling_failure_and_recovery(
+    monkeypatch, unused_tcp_port
+):
+    from app import __main__ as application
+
+    settings = Settings(
+        bot_token="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk",
+        postgres_password="unused",
+        health_port=unused_tcp_port,
+    )
+    bot = create_bot(settings)
+    polls = asyncio.Queue()
+    pool = Mock(close=AsyncMock(), fetchval=AsyncMock(return_value=1))
+    monkeypatch.setattr(application, "create_bot", Mock(return_value=bot))
+    monkeypatch.setattr(application, "create_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(application.Repository, "initialize", AsyncMock())
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
+
+    async def request(bot, method, **kwargs):
+        if isinstance(method, GetMe):
+            return User(id=123456789, is_bot=True, first_name="Lab1")
+        if isinstance(method, GetWebhookInfo):
+            return WebhookInfo(url="", has_custom_certificate=False, pending_update_count=0)
+        assert isinstance(method, GetUpdates)
+        response = asyncio.get_running_loop().create_future()
+        await polls.put(response)
+        return await response
+
+    monkeypatch.setattr(bot.session, "make_request", request)
+    process = asyncio.create_task(application.run(settings))
+    try:
+        async with (
+            asyncio.timeout(8),
+            ClientSession() as session,
+        ):
+
+            async def health():
+                async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
+                    return response.status, (await response.json())["polling"]
+
+            first = await polls.get()
+            assert await health() == (503, "unavailable")
+            first.set_result([])
+            failing = await polls.get()
+            assert await health() == (200, "running")
+            failing.set_exception(TelegramNetworkError(GetUpdates(), "simulated timeout"))
+            recovering = await polls.get()
+            assert await health() == (503, "unavailable")
+            recovering.set_result([])
+            await polls.get()
+            assert await health() == (200, "running")
+    finally:
+        process.cancel()
+        await asyncio.gather(process, return_exceptions=True)
+
+
+async def test_polling_deadline_invalidates_health_and_allows_next_poll(monkeypatch):
+    from app import telegram
+
+    polling = PollingMonitor(last_success_at=monotonic())
+    monkeypatch.setattr(telegram, "POLL_REQUEST_TIMEOUT", 0.01)
+
+    async def stalled_request(*args):
+        await asyncio.Event().wait()
+
+    with pytest.raises(TelegramNetworkError, match="getUpdates request timed out"):
+        await polling(stalled_request, Mock(), GetUpdates())
+    assert not polling.available
+    assert await polling(AsyncMock(return_value=[]), Mock(), GetUpdates()) == []
+    assert polling.available
+
+
+async def test_polling_monitor_only_counts_recent_responses_to_get_updates(monkeypatch):
+    from app import telegram
+
+    now = 100.0
+    monkeypatch.setattr(telegram, "monotonic", lambda: now)
+    polling = PollingMonitor()
+    request = AsyncMock(return_value=[])
+    await polling(request, Mock(), GetMe())
+    assert not polling.available
+    await polling(request, Mock(), GetUpdates())
+    now += POLL_REQUEST_TIMEOUT + POLL_HEALTH_GRACE
+    assert polling.available
+    now += 0.001
+    assert not polling.available
 
 
 async def test_telegram_failure_closes_pool_and_session(monkeypatch):

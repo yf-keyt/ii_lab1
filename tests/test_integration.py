@@ -98,6 +98,7 @@ async def test_real_db_password_restart_health_and_persistence(database):
     pool = await create_pool(settings)
     task = asyncio.create_task(asyncio.Event().wait())
     state = HealthState(pool=pool, initialized=True, polling_task=task)
+    state.polling.last_success_at = time.monotonic()
     try:
         await pool.execute("CREATE TABLE integration_probe (value text NOT NULL)")
         await pool.execute("INSERT INTO integration_probe VALUES ($1)", "Сохранилось 👋")
@@ -111,6 +112,7 @@ async def test_real_db_password_restart_health_and_persistence(database):
         await asyncio.to_thread(docker, "start", name)
         await asyncio.to_thread(wait_until_ready)
         for _ in range(60):
+            state.polling.last_success_at = time.monotonic()
             if (await health_result(state))[0] == 200:
                 break
             await asyncio.sleep(1)

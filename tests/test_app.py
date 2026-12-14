@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from time import monotonic
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -132,6 +133,7 @@ async def test_health_tracks_pool_failure_and_recovery():
     pool.fetchval = AsyncMock(return_value=1)
     task = asyncio.create_task(asyncio.Event().wait())
     state = HealthState(pool=pool, initialized=True, polling_task=task)
+    state.polling.last_success_at = monotonic()
     try:
         # Act / Assert
         assert (await health_result(state))[0] == 200

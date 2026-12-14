@@ -14,7 +14,7 @@ from app.lifecycle import TaskTracker
 from app.llm import LLMClient
 from app.logging_setup import configure_logging
 from app.storage import Repository
-from app.telegram import create_bot
+from app.telegram import POLL_SERVER_TIMEOUT, create_bot
 
 logger = logging.getLogger("app")
 
@@ -22,6 +22,7 @@ logger = logging.getLogger("app")
 async def run(settings: Settings) -> None:
     state = HealthState()
     bot = create_bot(settings)
+    bot.session.middleware(state.polling)
     runner = None
     llm_session = None
     tracker = TaskTracker()
@@ -50,6 +51,7 @@ async def run(settings: Settings) -> None:
             dispatcher.start_polling(
                 bot,
                 db=state.pool,
+                polling_timeout=POLL_SERVER_TIMEOUT,
                 allowed_updates=dispatcher.resolve_used_update_types(),
                 close_bot_session=False,
                 tasks_concurrency_limit=32,

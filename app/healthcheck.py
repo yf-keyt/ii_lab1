@@ -27,8 +27,7 @@ def main() -> int:
     except (HTTPError, URLError, OSError, ValueError):
         print("Приложение не готово: проверьте запуск бота, подключение БД и логи.")
         return 1
-    print("Приложение готово: polling работает, PostgreSQL отвечает на SELECT 1.")
-    print("Доступность Telegram при сетевых сбоях проверяйте по логам бота.")
+    print("Приложение готово: Telegram отвечает на polling, PostgreSQL выполняет SELECT 1.")
     return 0
 
 
