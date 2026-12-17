@@ -110,8 +110,12 @@ async def test_plain_answer_available_and_unavailable_mcp(harness):
 async def test_existing_modes_do_not_offer_tools(harness, mode):
     agent, session = harness
     session.preferences.return_value = Preferences(mode, 0.7, "английский")
-    session.set_translation_language = AsyncMock()
-    agent.dialogue.client.complete.return_value = Completion("Обычный ответ", {}, "stop")
+    response = (
+        '{"language":"английский","reply":"Обычный ответ"}'
+        if mode == "translate"
+        else "Обычный ответ"
+    )
+    agent.dialogue.client.complete.return_value = Completion(response, {}, "stop")
     reply = await agent.respond(session, OWNER, "Напомни об отчёте")
     assert reply.text == "Обычный ответ"
     agent.mcp.catalog.assert_not_awaited()

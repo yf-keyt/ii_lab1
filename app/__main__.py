@@ -74,7 +74,7 @@ async def run(settings: Settings) -> None:
                 db=state.pool,
                 allowed_updates=dispatcher.resolve_used_update_types(),
                 close_bot_session=False,
-                tasks_concurrency_limit=32,
+                tasks_concurrency_limit=settings.max_concurrent_updates,
             )
         )
         state.initialized = True

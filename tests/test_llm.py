@@ -239,3 +239,11 @@ async def test_forced_native_function_uses_named_tool_choice(endpoint):
     with pytest.raises(ValueError, match="Forced tool"):
         await client.complete_with_tools([], 0.3, (WEATHER,), force_tool="missing")
     assert len(state["requests"]) == 1
+
+
+async def test_json_response_format_is_opt_in(endpoint):
+    state, client = endpoint
+    await client.complete([], 0.3, json_mode=True)
+    await client.complete([], 0.3)
+    assert state["requests"][0][1]["response_format"] == {"type": "json_object"}
+    assert "response_format" not in state["requests"][1][1]

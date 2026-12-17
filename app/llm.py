@@ -128,8 +128,10 @@ class LLMClient:
         self.settings = settings
         self.session = session
 
-    async def complete(self, messages: list[dict[str, str]], temperature: float) -> Completion:
-        result = await self._request(messages, temperature, ())
+    async def complete(
+        self, messages: list[dict[str, str]], temperature: float, *, json_mode: bool = False
+    ) -> Completion:
+        result = await self._request(messages, temperature, (), json_mode=json_mode)
         if isinstance(result, Completion):
             return result
         raise LLMError("invalid")
@@ -151,6 +153,7 @@ class LLMClient:
         tools: tuple[FunctionTool, ...],
         *,
         force_tool: str | None = None,
+        json_mode: bool = False,
     ) -> Completion | ToolCallCompletion:
         if temperature not in TEMPERATURES:
             raise ValueError("Invalid temperature")
@@ -196,6 +199,7 @@ class LLMClient:
                     "temperature": temperature,
                     "max_tokens": self.settings.llm_max_output_tokens,
                     "stream": False,
+                    **({"response_format": {"type": "json_object"}} if json_mode else {}),
                     **tool_options,
                     **(
                         {"reasoning": {"enabled": False}}
