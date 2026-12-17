@@ -291,9 +291,9 @@ async def test_no_tool_side_effect_for_clarification(harness, target, reason, co
 async def test_legacy_dialogue_never_gets_specialist_tools(harness, mode):
     agent, session, model = harness
     session.preferences.return_value = Preferences(mode, 0.3, "английский")
-    session.set_translation_language = AsyncMock()
+    response = '{"language":"английский","reply":"Ответ"}' if mode == "translate" else "Ответ"
     model.complete_with_tools.return_value = routed("dialogue", "ordinary")
-    model.complete.return_value = Completion("Ответ", {}, "stop")
+    model.complete.return_value = Completion(response, {}, "stop")
     reply = await agent.respond(session, OWNER, "Объясни множества")
     assert reply.text == "Ответ"
     assert model.complete_with_tools.await_count == (1 if mode == "study" else 0)
