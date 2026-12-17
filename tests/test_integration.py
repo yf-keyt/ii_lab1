@@ -13,11 +13,14 @@ from dataclasses import replace
 
 import asyncpg
 import pytest
+from test_lab1 import harness as shared_harness
 
 from app.config import Settings
 from app.db import create_pool
 from app.health import HealthState, health_result
 from scripts.common import CommandError, run_command
+
+harness = shared_harness
 
 pytestmark = [
     pytest.mark.integration,
@@ -143,7 +146,7 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
         await repository.initialize()
         async with repository.session(99) as legacy:
             assert await legacy.preferences() == Preferences("translate", 0.7)
-            await legacy.set_translation_language("de")
+            await legacy.save_turn("Добрый день", "Guten Tag", language="немецкий")
         async with repository.session(41) as user:
             await user.save_turn("Вопрос", "Ответ")
             await user.set_temperature(0.7)
@@ -166,8 +169,10 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
             await user.set_mode("review")
             assert await user.history() == []
             assert await user.preferences() == Preferences("review", 0.7)
-            await user.set_translation_language("en")
+            await user.set_mode("translate")
+            await user.save_turn("Текст", "Text", language="английский")
             assert (await user.preferences()).translation_language == "английский"
+            await user.set_mode("review")
             await user.save_turn("Код", "Проверка")
             await user.reset()
             assert await user.preferences() == Preferences("review", 0.7, "английский")
@@ -186,3 +191,68 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
             assert await user.history() == [Turn("Второй", "2")]
     finally:
         await pool.close()
+
+
+async def test_all_handlers_can_wait_for_answers_without_blocking_health(database, harness):
+    from app.llm import Completion
+    from app.storage import Repository
+
+    settings, *_ = database
+    send, bridge, client, _ = harness
+    total = settings.max_concurrent_updates
+    assert total == 32
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_answer(messages, temperature):
+        if client.complete.await_count == total:
+            waiting.set()
+        await release.wait()
+        return Completion("Ответ", {}, "stop")
+
+    client.complete.side_effect = delayed_answer
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        await repository.initialize()
+        bridge.session = repository.session
+        async with asyncio.TaskGroup() as group:
+            for user_id in range(1, total + 1):
+                group.create_task(send(f"Вопрос {user_id}", user_id))
+            try:
+                async with asyncio.timeout(12):
+                    await waiting.wait()
+                assert await send("Повтор", 1) == [
+                    "Предыдущий запрос ещё обрабатывается. Повторите позже."
+                ]
+                state = HealthState(
+                    pool=pool, initialized=True, polling_task=asyncio.current_task()
+                )
+                state.polling.last_success_at = time.monotonic()
+                async with asyncio.timeout(3):
+                    assert (await health_result(state))[0] == 200
+            finally:
+                release.set()
+        assert client.complete.await_count == total
+        assert await pool.fetchval("SELECT count(DISTINCT user_id) FROM assistant_turns") == total
+
+
+async def test_translation_language_change_commits_with_reply_or_rolls_back(database):
+    from app.context import Turn
+    from app.storage import Repository
+
+    settings, *_ = database
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        await repository.initialize()
+        async with repository.session(43) as user:
+            await user.set_mode("translate")
+            await user.save_turn("Один", "One", language="английский")
+            await user.save_turn("Два", "Two", language="английский")
+            with pytest.raises(asyncpg.NotNullViolationError):
+                await user.save_turn("Три", None, language="немецкий")
+            assert (await user.preferences()).translation_language == "английский"
+            assert await user.history() == [Turn("Один", "One"), Turn("Два", "Two")]
+            await user.save_turn("Три", "Drei", language="немецкий")
+        async with repository.session(43) as user:
+            assert (await user.preferences()).translation_language == "немецкий"
+            assert await user.history() == [Turn("Три", "Drei")]

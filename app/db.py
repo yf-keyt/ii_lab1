@@ -2,9 +2,11 @@ import asyncpg
 
 from app.config import Settings
 
+# Запас для healthcheck и фоновых задач при занятых обработчиках.
+SERVICE_CONNECTIONS = 4
+
 
 async def create_pool(settings: Settings) -> asyncpg.Pool:
-    # Небольшого пула достаточно для учебной ВМ. Таблицы добавляют студенты.
     pool = await asyncpg.create_pool(
         host=settings.postgres_host,
         port=settings.postgres_port,
@@ -12,7 +14,7 @@ async def create_pool(settings: Settings) -> asyncpg.Pool:
         user=settings.postgres_user,
         password=settings.postgres_password,
         min_size=1,
-        max_size=5,
+        max_size=settings.max_concurrent_updates + SERVICE_CONNECTIONS,
         timeout=5,
         command_timeout=5,
     )

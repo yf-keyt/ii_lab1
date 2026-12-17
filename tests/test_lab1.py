@@ -1,3 +1,4 @@
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -19,6 +20,12 @@ from app.storage import BusyError, Preferences
 TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"
 
 
+def translation_answer(text, language="английский"):
+    return Completion(
+        json.dumps({"language": language, "reply": text}, ensure_ascii=False), {}, "stop"
+    )
+
+
 class MemorySession:
     def __init__(self):
         self.mode = "study"
@@ -32,16 +39,9 @@ class MemorySession:
     async def history(self):
         return self.turns[:]
 
-    async def set_mode(self, mode, language=None):
+    async def set_mode(self, mode):
         self.mode = mode
-        if language:
-            self.translation_language = language
         await self.reset()
-
-    async def set_translation_language(self, language):
-        if language != self.translation_language:
-            self.translation_language = language
-            await self.reset()
 
     async def reset(self):
         self.turns.clear()
@@ -49,7 +49,10 @@ class MemorySession:
     async def set_temperature(self, temperature):
         self.temperature = temperature
 
-    async def save_turn(self, text, answer):
+    async def save_turn(self, text, answer, *, language=None):
+        if language is not None and language != self.translation_language:
+            self.translation_language = language
+            await self.reset()
         self.turns.append(Turn(text, answer))
 
 
@@ -111,7 +114,15 @@ async def harness():
 
 
 @pytest.mark.parametrize(
-    "caption", ["/start", "/study", "/translate de", "/review", "/settings 0.7", "/reset"]
+    "caption",
+    [
+        "/start",
+        "/study",
+        "/translate Скажи по-немецки привет",
+        "/review",
+        "/settings 0.7",
+        "/reset",
+    ],
 )
 async def test_photo_caption_is_not_processed_as_command(harness, caption):
     send, repository, client, _ = harness
@@ -153,6 +164,7 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
     assert repository.users[41].turns == []
     assert repository.users[41].mode == "translate"
     assert client.complete.await_count == calls
+    client.complete.return_value = translation_answer("Hello")
     await send("На английский: привет")
     assert client.complete.call_args.args[0][0]["content"] == PROMPTS["translate"]
     assert client.complete.call_args.args[1] == 0.7
@@ -174,7 +186,11 @@ async def test_settings_rejects_bad_values_before_api(harness, argument):
 
 async def test_settings_displays_saved_language_only_in_translation_mode(harness):
     send, _, client, settings = harness
-    await send("/translate en")
+    await send("/translate")
+    client.complete.return_value = translation_answer("Hello")
+    await send("Скажи привет по-английски")
+    client.complete.assert_awaited_once()
+    client.complete.reset_mock()
     await send("/review")
     await send("/settings 0.7")
     await send("/reset")
@@ -220,10 +236,10 @@ async def test_long_response_preserved_in_order_without_markup(harness):
 
 async def test_translation_sends_content_after_whitespace_without_losing_history(harness):
     send, repository, client, _ = harness
-    await send("/translate en")
+    await send("/translate")
     first = "a" * 4096
     answer = first + "\n" * 4096 + "Last part."
-    client.complete.return_value = Completion(answer, {}, "stop")
+    client.complete.return_value = translation_answer(answer)
     assert await send("Текст для перевода") == [first, "Last part."]
     assert repository.users[41].turns == [Turn("Текст для перевода", answer)]
 
@@ -250,9 +266,9 @@ async def test_markdown_delivered_as_entities_and_original_saved(harness):
 
 async def test_translation_is_not_reinterpreted_as_markdown(harness):
     send, _, client, _ = harness
-    await send("/translate en")
+    await send("/translate")
     source = "**literal** <b>text</b>\n# title"
-    client.complete.return_value = Completion(source, {}, "stop")
+    client.complete.return_value = translation_answer(source)
     assert await send("Переведи") == [source]
     assert send.methods[0].entities == []
 
@@ -306,6 +322,9 @@ def test_llm_config_required_validated_and_hidden(tmp_path):
     assert "hidden-api-key" not in repr(settings)
     for key, bad in [
         ("LLM_TIMEOUT", "0"),
+        ("MAX_CONCURRENT_UPDATES", "0"),
+        ("MAX_CONCURRENT_UPDATES", "65"),
+        ("MAX_CONCURRENT_UPDATES", "bad"),
         ("HISTORY_MAX_TOKENS", "0"),
         ("LLM_BASE_URL", "https://user:secret@host/v1"),
         ("LLM_BASE_URL", "http://host/v1"),
@@ -320,3 +339,28 @@ def test_llm_config_required_validated_and_hidden(tmp_path):
     record = logging.LogRecord("test", logging.ERROR, "", 1, "hidden-api-key", (), None)
     SecretFilter([settings.llm_api_key]).filter(record)
     assert record.getMessage() == "[скрыто]"
+
+
+@pytest.mark.parametrize("limit", [1, 64])
+def test_config_accepts_concurrency_boundaries(tmp_path, limit):
+    settings = Settings.load(
+        tmp_path / "absent",
+        environ={
+            "BOT_TOKEN": TOKEN,
+            "POSTGRES_PASSWORD": "fake",
+            "LLM_API_KEY": "fake",
+            "MAX_CONCURRENT_UPDATES": str(limit),
+        },
+    )
+    assert settings.max_concurrent_updates == limit
+
+
+async def test_pool_timeout_is_not_reported_as_user_busy(harness):
+    from app.storage import Repository
+
+    send, repository, client, settings = harness
+    pool = AsyncMock()
+    pool.acquire.side_effect = TimeoutError
+    repository.session = Repository(pool, settings).session
+    assert await send("Вопрос") == ["Не удалось обработать запрос. Попробуйте позже."]
+    client.complete.assert_not_awaited()

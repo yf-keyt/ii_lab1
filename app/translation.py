@@ -1,49 +1,37 @@
-ALIASES = {
-    "en": "английский",
-    "english": "английский",
-    "английский": "английский",
-    "ru": "русский",
-    "russian": "русский",
-    "русский": "русский",
-    "de": "немецкий",
-    "german": "немецкий",
-    "немецкий": "немецкий",
-    "fr": "французский",
-    "french": "французский",
-    "французский": "французский",
-    "es": "испанский",
-    "spanish": "испанский",
-    "испанский": "испанский",
-}
+"""Проверка формы ответа переводчика. Выбор языка выполняет модель."""
+
+import json
+from dataclasses import replace
+
+from app.llm import Completion, LLMError
 
 
-class TranslationLanguageError(ValueError):
-    pass
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field")
+    return fields
 
 
-def normalize_language(value: str) -> str:
-    value = " ".join(value.strip().casefold().split())
-    if not 2 <= len(value) <= 40 or not all(c.isalpha() or c in " -" for c in value):
-        raise TranslationLanguageError("Укажите название языка или код, например: /translate en.")
-    return ALIASES.get(value, value)
-
-
-def translation_request(text: str, configured: str | None) -> tuple[str, str]:
-    heading, separator, body = text.partition(":")
-    heading = heading.strip().casefold()
-    prefix = next((p for p in ("переведи на ", "на ") if heading.startswith(p)), None)
-    if separator and prefix:
-        language = normalize_language(heading[len(prefix) :])
-        text = body.lstrip()
-    else:
-        language = configured
-    if not language:
-        raise TranslationLanguageError(
-            "На какой язык перевести? Укажите /translate en и повторите текст "
-            "или отправьте «На английский: ваш текст»."
-        )
-    if not text.strip():
-        raise TranslationLanguageError(
-            "После указания языка отправьте непустой текст для перевода."
-        )
-    return language, text
+def decode_translation(answer: Completion) -> tuple[Completion, str | None]:
+    try:
+        data = json.loads(answer.text, object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError):
+        raise LLMError("invalid") from None
+    if not isinstance(data, dict) or data.keys() != {"language", "reply"}:
+        raise LLMError("invalid")
+    language, reply = data["language"], data["reply"]
+    if language is not None and (
+        not isinstance(language, str)
+        or not 2 <= len(language) <= 40
+        or language != language.strip()
+        or not language.isprintable()
+    ):
+        raise LLMError("invalid")
+    if not isinstance(reply, str) or not reply.strip() or "\x00" in reply:
+        raise LLMError("invalid")
+    try:
+        reply.encode("utf-8")
+    except UnicodeError:
+        raise LLMError("invalid") from None
+    return replace(answer, text=reply), language

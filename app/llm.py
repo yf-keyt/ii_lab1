@@ -31,7 +31,9 @@ class LLMClient:
         self.settings = settings
         self.session = session
 
-    async def complete(self, messages: list[dict[str, str]], temperature: float) -> Completion:
+    async def complete(
+        self, messages: list[dict[str, str]], temperature: float, *, json_mode: bool = False
+    ) -> Completion:
         if temperature not in TEMPERATURES:
             raise ValueError("Invalid temperature")
         request_id = uuid.uuid4().hex
@@ -48,6 +50,7 @@ class LLMClient:
                     "temperature": temperature,
                     "max_tokens": self.settings.llm_max_output_tokens,
                     "stream": False,
+                    **({"response_format": {"type": "json_object"}} if json_mode else {}),
                     **(
                         {"reasoning": {"enabled": False}}
                         if self.settings.llm_reasoning_effort == "none"

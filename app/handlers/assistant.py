@@ -12,13 +12,12 @@ from app.dialogue import Dialogue
 from app.formatting import render_answer
 from app.llm import LLMError
 from app.storage import BusyError, Repository
-from app.translation import TranslationLanguageError, normalize_language
 
 logger = logging.getLogger(__name__)
 START_TEXT = (
     "AI-ассистент студента.\n"
     "/study — вопросы по программированию\n"
-    "/translate en — перевод на английский; можно указать название другого языка\n"
+    "/translate — перевод, например «Скажи по-французски: до завтра»\n"
     "/review — проверка кода\n"
     "/settings — настройки; /settings 0.3 — изменить temperature\n"
     "/reset — очистить историю\n"
@@ -51,8 +50,6 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
             await message.answer("Предыдущий запрос ещё обрабатывается. Повторите позже.")
         except InputTooLong:
             await message.answer("Сообщение слишком длинное для контекста. Сократите его.")
-        except TranslationLanguageError as exc:
-            await message.answer(str(exc), parse_mode=None)
         except LLMError as exc:
             await message.answer(ERRORS[exc.kind])
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
@@ -63,26 +60,33 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
     async def start(message: Message) -> None:
         await message.answer(START_TEXT, parse_mode=None)
 
+    async def respond(message: Message, session, request: str) -> None:
+        preferences = await session.preferences()
+        answer = await dialogue.respond(session, request)
+        for part in render_answer(answer.text, markdown=preferences.mode != "translate"):
+            await message.answer(part.text, entities=part.entities, parse_mode=None)
+        if answer.finish_reason == "length":
+            await message.answer("Ответ достиг лимита генерации. Можно попросить продолжить.")
+
     @router.message(Command("study", "translate", "review"))
     async def mode(message: Message, command: CommandObject) -> None:
+        request = command.args if command.command == "translate" else None
+
         async def action(session):
-            language = (
-                normalize_language(command.args)
-                if command.command == "translate" and command.args
-                else None
-            )
-            await session.set_mode(command.command, language)
-            await message.answer(f"Режим: /{command.command}. История очищена.", parse_mode=None)
-            if command.command == "translate":
-                prefs = await session.preferences()
+            if not request or (await session.preferences()).mode != "translate":
+                await session.set_mode(command.command)
                 await message.answer(
-                    f"Язык перевода: {prefs.translation_language}. Отправьте текст."
-                    if prefs.translation_language
-                    else "Укажите язык: /translate en или «На английский: ваш текст».",
-                    parse_mode=None,
+                    f"Режим: /{command.command}. История очищена.", parse_mode=None
+                )
+            if request:
+                await respond(message, session, request)
+            elif command.command == "translate":
+                await message.answer(
+                    "Пришлите текст и пожелание о языке своими словами. "
+                    "Например, «Как сказать по-французски добрый день?»"
                 )
 
-        await handle(message, action)
+        await handle(message, action, typing=bool(request))
 
     @router.message(Command("reset"))
     async def reset(message: Message) -> None:
@@ -125,12 +129,7 @@ def create_router(repository: Repository, dialogue: Dialogue) -> Router:
             return
 
         async def action(session):
-            preferences = await session.preferences()
-            answer = await dialogue.respond(session, message.text)
-            for part in render_answer(answer.text, markdown=preferences.mode != "translate"):
-                await message.answer(part.text, entities=part.entities, parse_mode=None)
-            if answer.finish_reason == "length":
-                await message.answer("Ответ достиг лимита генерации. Можно попросить продолжить.")
+            await respond(message, session, message.text)
 
         await handle(message, action, typing=True)
 

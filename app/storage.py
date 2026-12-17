@@ -8,7 +8,6 @@ from app.config import Settings
 from app.context import Turn, estimate_tokens
 from app.llm import TEMPERATURES
 from app.prompts import PROMPTS
-from app.translation import normalize_language
 
 
 class BusyError(Exception):
@@ -47,32 +46,14 @@ class UserSession:
     async def reset(self) -> None:
         await self.connection.execute("DELETE FROM assistant_turns WHERE user_id=$1", self.user_id)
 
-    async def set_mode(self, mode: str, language: str | None = None) -> None:
+    async def set_mode(self, mode: str) -> None:
         if mode not in PROMPTS:
             raise ValueError("Invalid mode")
-        if language is not None:
-            language = normalize_language(language)
         async with self.connection.transaction():
             await self.connection.execute(
-                "UPDATE assistant_users SET mode=$2, "
-                "translation_language=COALESCE($3, translation_language) WHERE user_id=$1",
-                self.user_id,
-                mode,
-                language,
+                "UPDATE assistant_users SET mode=$2 WHERE user_id=$1", self.user_id, mode
             )
             await self.reset()
-
-    async def set_translation_language(self, language: str) -> None:
-        language = normalize_language(language)
-        async with self.connection.transaction():
-            changed = await self.connection.fetchval(
-                "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1 "
-                "AND translation_language IS DISTINCT FROM $2 RETURNING user_id",
-                self.user_id,
-                language,
-            )
-            if changed is not None:
-                await self.reset()
 
     async def set_temperature(self, temperature: float) -> None:
         if temperature not in TEMPERATURES:
@@ -83,8 +64,17 @@ class UserSession:
             temperature,
         )
 
-    async def save_turn(self, text: str, answer: str) -> None:
+    async def save_turn(self, text: str, answer: str, *, language: str | None = None) -> None:
         async with self.connection.transaction():
+            if language is not None:
+                changed = await self.connection.fetchval(
+                    "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1 "
+                    "AND translation_language IS DISTINCT FROM $2 RETURNING user_id",
+                    self.user_id,
+                    language,
+                )
+                if changed is not None:
+                    await self.reset()
             await self.connection.execute(
                 "INSERT INTO assistant_turns (user_id, user_text, assistant_text) "
                 "VALUES ($1, $2, $3)",
@@ -130,10 +120,7 @@ class Repository:
     async def session(self, user_id: int):
         if not 0 < user_id < 2**63:
             raise ValueError("Invalid user identifier")
-        try:
-            connection = await self.pool.acquire(timeout=2)
-        except TimeoutError:
-            raise BusyError from None
+        connection = await self.pool.acquire(timeout=5)
         try:
             # Session lock spans the LLM call without holding a SQL transaction.
             locked = await connection.fetchval("SELECT pg_try_advisory_lock($1)", user_id)

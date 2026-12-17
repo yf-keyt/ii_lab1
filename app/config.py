@@ -27,6 +27,7 @@ class Settings:
     postgres_user: str = "bot"
     log_level: str = "INFO"
     health_port: int = 8080
+    max_concurrent_updates: int = 32
     llm_api_key: str = field(default="", repr=False)
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_model: str = DEFAULT_LLM_MODEL
@@ -136,6 +137,7 @@ class Settings:
             postgres_user=value("POSTGRES_USER", "bot"),
             log_level=level,
             health_port=port("HEALTH_PORT", "8080"),
+            max_concurrent_updates=integer("MAX_CONCURRENT_UPDATES", 32, 1, 64),
             llm_api_key=api_key,
             llm_base_url=base_url,
             llm_model=model,
