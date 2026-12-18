@@ -336,6 +336,7 @@ def test_deploy_uploads_secrets_only_over_ssh_stdin(tmp_path, monkeypatch):
     )
     # Act
     deployment.deploy({}, settings)
+    assert calls[-1][0].endswith("python -m app.healthcheck --ready")
     # Assert
     assert all("secret-token" not in command for command, _ in calls)
     env_payload = next(
@@ -396,6 +397,7 @@ def test_setup_only_checks_real_credentials_without_starting_bot(tmp_path, monke
     # Assert
     assert result == 0
     assert "--wait" in commands.call_args.args[0]
+    assert commands.call_args.args[0][-1] == "db"
     database.assert_awaited_once()
     launch.assert_not_called()
 
@@ -416,3 +418,31 @@ def test_custom_vm_configuration_is_remembered(tmp_path):
     # Assert
     assert deployment.state["config"]["memory"] == 2
     assert len(fake.created) == 4
+
+
+def test_move_preserves_project_and_regular_start_launches_bot(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from scripts import local
+
+    root = tmp_path / "before"
+    root.mkdir()
+    expected = local.legacy_project(root)
+    path = prepare_env(
+        root,
+        cloud=False,
+        ask=Mock(side_effect=["123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", "", "fake"]),
+        environ={},
+    )
+    assert dotenv_values(path)["LAB1_PROJECT"] == expected
+    moved = root.rename(tmp_path / "after")
+    assert compose_command(moved)[3] == expected
+    command = Mock(return_value="")
+    monkeypatch.setattr(local, "run_command", command)
+    monkeypatch.setattr(local, "check_database", AsyncMock())
+    assert local.local_main(moved, "up", setup_only=False) == 0
+    args = command.call_args.args[0]
+    assert args[-1] == "bot" and "--build" in args and "-d" in args
+    (moved / ".env").write_text("LAB1_PROJECT=foreign")
+    with pytest.raises(ValueError):
+        compose_command(moved)

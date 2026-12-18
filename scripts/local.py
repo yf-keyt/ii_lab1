@@ -2,6 +2,7 @@ import asyncio
 import getpass
 import hashlib
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -28,6 +29,9 @@ def prepare_env(
     process = dict(os.environ if environ is None else environ)
     values = {**existing, **process}
     updates = {}
+    if not cloud and not existing.get("LAB1_PROJECT"):
+        # Pin the original path-derived project on upgrade, including its existing named volume.
+        updates["LAB1_PROJECT"] = legacy_project(root)
     defaults = {
         "POSTGRES_HOST": "db" if cloud else "127.0.0.1",
         "POSTGRES_PORT": "5432",
@@ -64,9 +68,16 @@ def prepare_env(
     return path
 
 
+def legacy_project(root: Path) -> str:
+    return "itmo-local-" + hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:10]
+
+
 def compose_command(root: Path) -> list[str]:
-    # Compose требует ASCII-имя проекта, даже если каталог назван по-русски.
-    project = "itmo-local-" + hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:10]
+    project = dotenv_values(root / ".env", interpolate=False).get("LAB1_PROJECT") or legacy_project(
+        root
+    )
+    if not re.fullmatch("itmo-local-[0-9a-f]{10}", project):
+        raise ConfigError("Некорректное имя проекта LAB1_PROJECT.")
     return [
         "docker",
         "compose",
@@ -80,6 +91,8 @@ def compose_command(root: Path) -> list[str]:
         str(root / "compose.yaml"),
         "-f",
         str(root / "compose.local.yaml"),
+        "--profile",
+        "cloud",
     ]
 
 
@@ -89,8 +102,9 @@ async def check_database(settings: Settings) -> None:
 
 
 def local_main(root: Path, action: str, setup_only: bool) -> int:
-    if action == "health":
-        return subprocess.call([sys.executable, "-m", "app.healthcheck"], cwd=root)
+    if action in {"health", "ready"}:
+        args = ["--ready"] if action == "ready" else []
+        return subprocess.call([sys.executable, "-m", "app.healthcheck", *args], cwd=root)
     run_command(["docker", "info"], label="Docker недоступен: запустите Docker Desktop/Engine")
     run_command(["docker", "compose", "version"], label="Проверка Docker Compose")
     if action == "up":
@@ -121,11 +135,30 @@ def local_main(root: Path, action: str, setup_only: bool) -> int:
         if setup_only:
             print("Выберите Python из .venv в IDE и запустите модуль app из корня проекта.")
             return 0
-        return subprocess.call([sys.executable, "-m", "app"], cwd=root)
+        run_command(
+            [
+                *compose_command(root),
+                "up",
+                "-d",
+                "--build",
+                "--wait",
+                "--wait-timeout",
+                "150",
+                "bot",
+            ],
+            label="Запуск бота в Docker. Для диагностики выполните start.sh logs",
+            timeout=900,
+            cwd=root,
+            env={**os.environ, **{k.upper(): str(v) for k, v in asdict(settings).items()}},
+        )
+        print("Бот запущен в Docker. Терминал можно закрыть.")
+        return 0
     if not (root / ".env").exists():
         raise CommandError("Сначала выполните первоначальную настройку: start-скрипт --setup-only.")
-    command = {"status": ["ps"], "logs": ["logs", "--tail", "100", "db"], "stop": ["stop", "db"]}[
-        action
-    ]
+    command = {
+        "status": ["ps"],
+        "logs": ["logs", "--tail", "100", "bot"],
+        "stop": ["stop", "bot", "db"],
+    }[action]
     print(run_command([*compose_command(root), *command], label="Управление локальной БД"))
     return 0

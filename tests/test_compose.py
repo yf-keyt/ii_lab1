@@ -61,6 +61,9 @@ def test_local_and_cloud_compose_ports_credentials_and_healthchecks(tmp_path):
     assert local["db"]["ports"][0]["published"] == "55432"
     # config экранирует доллар для повторного чтения сохранённого Compose YAML/JSON.
     assert local["db"]["environment"]["POSTGRES_PASSWORD"].replace("$$", "$") == password
+    assert local["bot"]["ports"][0]["host_ip"] == "127.0.0.1"
+    assert local["bot"]["restart"] == "unless-stopped"
+    assert "--ready" in local["bot"]["healthcheck"]["test"]
     assert all(not service.get("ports") for service in cloud.values())
     assert cloud["bot"]["environment"]["POSTGRES_HOST"] == "db"
     assert cloud["bot"]["environment"]["POSTGRES_PORT"] == "5432"

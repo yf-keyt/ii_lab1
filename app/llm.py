@@ -14,7 +14,8 @@ TEMPERATURES = (0.0, 0.3, 0.7, 1.0)
 
 
 class LLMError(Exception):
-    def __init__(self, kind: str):
+    def __init__(self, kind: str, retry_after: int | None = None):
+        self.retry_after = retry_after
         self.kind = kind
         super().__init__(kind)
 
@@ -65,7 +66,15 @@ class LLMClient:
                 allow_redirects=False,
             ) as response:
                 if response.status != 200:
-                    raise LLMError("quota" if response.status == 429 else "unavailable")
+                    if response.status == 429:
+                        hint = response.headers.get("Retry-After", "")
+                        delay = (
+                            int(hint)
+                            if hint.isascii() and hint.isdigit() and len(hint) <= 6
+                            else 60
+                        )
+                        raise LLMError("quota", min(86400, max(1, delay)))
+                    raise LLMError("unavailable")
                 # Never read or log an unbounded provider error body.
                 raw = bytearray()
                 async for chunk in response.content.iter_chunked(8192):

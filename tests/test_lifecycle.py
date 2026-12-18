@@ -1,6 +1,6 @@
 import asyncio
 from time import monotonic
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from aiogram.exceptions import TelegramNetworkError
@@ -9,52 +9,47 @@ from aiogram.types import User, WebhookInfo
 from aiohttp import ClientSession
 
 from app.config import Settings
-from app.health import HealthState, start_health_server
+from app.health import HealthState, health_result, start_health_server
 from app.telegram import POLL_HEALTH_GRACE, POLL_REQUEST_TIMEOUT, PollingMonitor, create_bot
 
 
-async def test_handler_cancellation_completes_before_tracker_close_returns():
-    from app.lifecycle import TaskTracker
+@pytest.mark.parametrize("release", [True, False])
+async def test_shutdown_allows_commit_and_cancels_only_after_deadline(release):
+    from app.lifecycle import drain
 
-    tracker = TaskTracker()
-    entered = asyncio.Event()
-    cleaned_up = asyncio.Event()
-
-    async def handler(event, data):
-        entered.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cleaned_up.set()
-
-    task = asyncio.create_task(tracker(handler, None, {}))
-    await entered.wait()
-    await tracker.close()
-    assert task.cancelled()
-    assert cleaned_up.is_set()
-    assert not tracker.tasks
-    assert await tracker(AsyncMock(side_effect=AssertionError), None, {}) is None
+    event = asyncio.Event()
+    inbox = Mock()
+    if release:
+        inbox.stop.side_effect = event.set
+    worker = asyncio.create_task(event.wait())
+    await drain(inbox, worker, 1 if release else 0.01)
+    inbox.stop.assert_called_once()
+    assert worker.done()
+    assert worker.cancelled() is not release
 
 
 async def test_http_health_returns_503_then_200(unused_tcp_port):
     # Arrange
-    pool = Mock(fetchval=AsyncMock(return_value=1))
+    pool = Mock(fetchval=AsyncMock(return_value=True))
     state = HealthState(pool=pool)
     runner = await start_health_server(state, unused_tcp_port)
     task = asyncio.create_task(asyncio.Event().wait())
     try:
         async with ClientSession() as session:
             # Act / Assert
-            async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
+            async with session.get(f"http://127.0.0.1:{unused_tcp_port}/ready") as response:
                 assert response.status == 503
             state.initialized, state.polling_task = True, task
             state.polling.last_success_at = monotonic()
-            async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
+            assert (await health_result(state, readiness=True))[0] == 503
+            state.worker = task
+            async with session.get(f"http://127.0.0.1:{unused_tcp_port}/ready") as response:
                 assert response.status == 200
                 assert await response.json() == {
                     "status": "ok",
                     "database": "ok",
                     "polling": "running",
+                    "workers": "running",
                 }
     finally:
         task.cancel()
@@ -74,7 +69,11 @@ async def test_http_health_tracks_real_dispatcher_polling_failure_and_recovery(
     )
     bot = create_bot(settings)
     polls = asyncio.Queue()
-    pool = Mock(close=AsyncMock(), fetchval=AsyncMock(return_value=1))
+    pool = Mock(close=AsyncMock(), fetchval=AsyncMock(return_value=True))
+    guard = MagicMock(fetchval=AsyncMock(return_value=True), is_closed=Mock(return_value=False))
+    pool.acquire.return_value = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value = guard
+    monkeypatch.setattr(application.Inbox, "run", lambda self: self.wake.wait())
     monkeypatch.setattr(application, "create_bot", Mock(return_value=bot))
     monkeypatch.setattr(application, "create_pool", AsyncMock(return_value=pool))
     monkeypatch.setattr(application.Repository, "initialize", AsyncMock())
@@ -99,7 +98,7 @@ async def test_http_health_tracks_real_dispatcher_polling_failure_and_recovery(
         ):
 
             async def health():
-                async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
+                async with session.get(f"http://127.0.0.1:{unused_tcp_port}/ready") as response:
                     return response.status, (await response.json())["polling"]
 
             first = await polls.get()
@@ -221,3 +220,80 @@ async def test_http_proxy_receives_connect_and_failure_has_no_direct_fallback(un
         await bot.session.close()
         server.close()
         await server.wait_closed()
+
+
+async def test_poll_does_not_confirm_uncommitted_batch():
+    from app.__main__ import poll
+
+    inbox = AsyncMock()
+    inbox.ingest.side_effect = [None, ConnectionError("no database")]
+    bot = AsyncMock(side_effect=[[Mock(update_id=88)], [Mock(update_id=90)]])
+    with pytest.raises(ConnectionError):
+        await poll(bot, inbox)
+    assert [c.args[0].offset for c in bot.await_args_list] == [None, 89]
+    assert inbox.ingest.await_count == 2
+
+
+async def test_start_retries_transient_error_but_stops_on_config_failure(monkeypatch):
+    from app import __main__ as application
+    from app.config import ConfigError
+
+    run = AsyncMock(side_effect=[ConnectionError("temporary"), ConfigError("permanent")])
+    monkeypatch.setattr(application, "run", run)
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
+    with pytest.raises(ConfigError):
+        await application.supervise(Mock())
+    assert run.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("http_code", "remaining", "expected"),
+    [(401, None, "unavailable"), (200, 0, "quota"), (200, 4, "ok")],
+)
+async def test_monitor_uses_only_key_metadata(monkeypatch, http_code, remaining, expected):
+    from app import health
+
+    h = HealthState()
+    cfg = Settings(bot_token="fake", postgres_password="fake", llm_api_key="not-real")
+    http = MagicMock()
+    http.get.return_value.__aenter__.return_value = Mock(
+        status=http_code,
+        json=AsyncMock(
+            return_value={"data": {"free_model_daily_requests": {"remaining": remaining}}}
+        ),
+    )
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await health.monitor_provider(h, cfg, http)
+    assert h.provider.snapshot() == expected and h.remaining == remaining
+    assert http.get.call_args.args[0] == "https://openrouter.ai/api/v1/key"
+    assert http.get.call_args.kwargs["allow_redirects"] is False
+    http.post.assert_not_called()
+
+
+async def test_diagnostics_staleness_and_delivery(monkeypatch):
+    from app import health
+
+    now = 1000
+    monkeypatch.setattr(health, "monotonic", lambda: now)
+    state = HealthState(
+        pool=Mock(
+            fetchval=AsyncMock(return_value=True),
+            fetchrow=AsyncMock(return_value={"pending": 0, "used": 0, "wait_seconds": 0}),
+        ),
+        initialized=True,
+        worker=asyncio.current_task(),
+        polling_task=asyncio.current_task(),
+    )
+    state.polling.last_success_at = monotonic()
+    state.llm.record("ok")
+    state.delivery.record("failed")
+    assert (await health_result(state))[1]["status"] == "degraded"
+    state.delivery.record("ok")
+    assert (await health_result(state))[0] == 503
+    state.answer.record("ok")
+    assert (await health_result(state))[0] == 200
+    now += 901
+    status, body = await health_result(state)
+    assert status == 503 and body["status"] == "unverified" and body["llm"] == "stale"
+    assert (await health_result(state, readiness=True))[0] == 200

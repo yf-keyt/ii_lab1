@@ -24,7 +24,9 @@ async def endpoint(unused_tcp_port):
         state["requests"].append((request.headers.get("Authorization"), await request.json()))
         if state["delay"]:
             await asyncio.sleep(state["delay"])
-        return web.json_response(state["body"], status=state["status"])
+        return web.json_response(
+            state["body"], status=state["status"], headers=state.get("headers")
+        )
 
     app = web.Application()
     app.router.add_post("/v1/chat/completions", handler)
@@ -129,3 +131,12 @@ async def test_json_response_format_is_opt_in(endpoint):
     await client.complete([], 0.3)
     assert state["requests"][0][1]["response_format"] == {"type": "json_object"}
     assert "response_format" not in state["requests"][1][1]
+
+
+@pytest.mark.parametrize(("hint", "delay"), [("13", 13), ("0", 1), ("bad", 60), ("999999", 86400)])
+async def test_quota_retry_after(endpoint, hint, delay):
+    state, client = endpoint
+    state.update(status=429, headers={"Retry-After": hint})
+    with pytest.raises(LLMError) as caught:
+        await client.complete([], 0.3)
+    assert caught.value.kind == "quota" and caught.value.retry_after == delay

@@ -73,7 +73,7 @@ async def test_inline_request_and_new_language_are_decided_by_model(harness):
     assert repo.users[41].translation_language == "немецкий"
 
 
-async def test_language_only_and_reset_preserve_preference(harness):
+async def test_language_only_and_reset_clear_preference(harness):
     send, repo, client, _ = harness
     client.complete.side_effect = [
         translation_answer("Что перевести?", "турецкий"),
@@ -83,18 +83,20 @@ async def test_language_only_and_reset_preserve_preference(harness):
     assert repo.users[41].translation_language == "турецкий"
     await send("/reset")
     assert await send("Добрый вечер") == ["İyi akşamlar."]
-    assert len(client.complete.call_args.args[0]) == 3
-    assert "турецкий" in client.complete.call_args.args[0][1]["content"]
+    assert len(client.complete.call_args.args[0]) == 2
+    assert client.complete.call_args.args[0][-1]["content"] == "Добрый вечер"
 
 
-@pytest.mark.parametrize("kind", ["timeout", "quota", "invalid", "unavailable"])
+@pytest.mark.parametrize("kind", ["timeout", "quota", "invalid", "unavailable", "truncated"])
 async def test_failed_language_change_keeps_history(harness, kind):
     send, repo, client, _ = harness
     client.complete.return_value = translation_answer("Hi")
     await send("/translate Переведи привет на английский")
     before = repo.users[41].turns[:]
-    if kind == "invalid":
-        client.complete.return_value = Completion('{"language":"датский","reply":', {}, "length")
+    if kind in {"invalid", "truncated"}:
+        client.complete.return_value = Completion(
+            '{"language":"датский","reply":', {}, "length" if kind == "truncated" else "stop"
+        )
     else:
         client.complete.side_effect = LLMError(kind)
     assert await send("А на датский?") == [ERRORS[kind]]

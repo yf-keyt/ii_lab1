@@ -12,7 +12,10 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="mode", required=True)
     local = commands.add_parser("local", help="Локальная разработка")
     local.add_argument(
-        "action", nargs="?", default="up", choices=["up", "stop", "status", "logs", "health"]
+        "action",
+        nargs="?",
+        default="up",
+        choices=["up", "stop", "status", "logs", "health", "ready"],
     )
     local.add_argument("--setup-only", action="store_true", help="Подготовить .venv и БД для IDE")
     cloud = commands.add_parser("cloud", help="Развёртывание в Yandex Cloud")

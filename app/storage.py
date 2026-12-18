@@ -9,6 +9,27 @@ from app.context import Turn, estimate_tokens
 from app.llm import TEMPERATURES
 from app.prompts import PROMPTS
 
+# Resolve required columns and unique keys against the live database, including on health checks.
+SCHEMA_CHECK = """
+SELECT (SELECT array_agg(version) FROM lab_schema_version) = ARRAY[2]
+AND NOT EXISTS (
+    SELECT u.user_id,u.mode,u.temperature,u.translation_language,
+           t.id,t.user_id,t.user_text,t.assistant_text,
+           i.seq,i.bot,i.update_id,i.owner,i.message_id,i.body,i.state,i.payload,
+           i.part,i.attempts,i.due,i.created,c.request,c.owner,c.at_time,d.id,d.until_time
+    FROM assistant_users u,assistant_turns t,lab1_inbox i,lab1_calls c,lab1_cooldown d
+    WHERE false
+)
+AND EXISTS (
+    SELECT FROM pg_constraint WHERE conrelid='lab1_inbox'::regclass
+    AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (bot, update_id)'
+)
+AND EXISTS (
+    SELECT FROM pg_constraint WHERE conrelid='assistant_users'::regclass
+    AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (user_id)'
+)
+"""
+
 
 class BusyError(Exception):
     pass
@@ -44,16 +65,33 @@ class UserSession:
         return [Turn(row["user_text"], row["assistant_text"]) for row in reversed(rows)]
 
     async def reset(self) -> None:
+        async with self.connection.transaction():
+            await self.connection.execute(
+                "UPDATE assistant_users SET translation_language=NULL WHERE user_id=$1",
+                self.user_id,
+            )
+            await self.clear_turns()
+
+    async def clear_turns(self) -> None:
+        await self.connection.execute(
+            "UPDATE lab1_inbox SET state='done', payload=NULL, body=NULL "
+            "WHERE owner=$1 AND state='failed'",
+            self.user_id,
+        )
         await self.connection.execute("DELETE FROM assistant_turns WHERE user_id=$1", self.user_id)
 
     async def set_mode(self, mode: str) -> None:
         if mode not in PROMPTS:
             raise ValueError("Invalid mode")
         async with self.connection.transaction():
-            await self.connection.execute(
-                "UPDATE assistant_users SET mode=$2 WHERE user_id=$1", self.user_id, mode
+            changed = await self.connection.fetchval(
+                "UPDATE assistant_users SET mode=$2 WHERE user_id=$1 AND mode<>$2 "
+                "RETURNING user_id",
+                self.user_id,
+                mode,
             )
-            await self.reset()
+            if changed is not None:
+                await self.clear_turns()
 
     async def set_temperature(self, temperature: float) -> None:
         if temperature not in TEMPERATURES:
@@ -67,14 +105,17 @@ class UserSession:
     async def save_turn(self, text: str, answer: str, *, language: str | None = None) -> None:
         async with self.connection.transaction():
             if language is not None:
-                changed = await self.connection.fetchval(
-                    "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1 "
-                    "AND translation_language IS DISTINCT FROM $2 RETURNING user_id",
+                previous = await self.connection.fetchval(
+                    "SELECT translation_language FROM assistant_users WHERE user_id=$1 FOR UPDATE",
+                    self.user_id,
+                )
+                if previous and previous.casefold() != language.casefold():
+                    await self.clear_turns()
+                await self.connection.execute(
+                    "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1",
                     self.user_id,
                     language,
                 )
-                if changed is not None:
-                    await self.reset()
             await self.connection.execute(
                 "INSERT INTO assistant_turns (user_id, user_text, assistant_text) "
                 "VALUES ($1, $2, $3)",
@@ -88,10 +129,12 @@ class UserSession:
                 self.user_id,
             )
             keep = []
-            remaining = self.settings.history_max_tokens
+            remaining = 512 * 1024  # independent storage budget per user, in UTF-8 bytes
             for row in rows:
                 cost = estimate_tokens(row["user_text"]) + estimate_tokens(row["assistant_text"])
-                if len(keep) * 2 + 2 > self.settings.history_max_messages or cost > remaining:
+                if len(keep) * 2 + 2 > self.settings.history_max_messages or (
+                    keep and cost > remaining
+                ):
                     break
                 keep.append(row["id"])
                 remaining -= cost
@@ -112,8 +155,7 @@ class Repository:
         async with self.pool.acquire(timeout=5) as connection, connection.transaction():
             await connection.execute("SELECT pg_advisory_xact_lock(-901201)")
             await connection.execute(schema)
-            versions = await connection.fetch("SELECT version FROM lab_schema_version")
-            if {row["version"] for row in versions} != {2}:
+            if not await connection.fetchval(SCHEMA_CHECK):
                 raise RuntimeError("Unsupported database schema version")
 
     @asynccontextmanager

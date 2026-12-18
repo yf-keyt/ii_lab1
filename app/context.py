@@ -16,6 +16,18 @@ def estimate_tokens(text: str) -> int:
     return len(text.encode("utf-8")) + 16
 
 
+def _excerpt(text: str, size: int) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= size:
+        return text
+    marker = "\n[…фрагмент пропущен…]\n"
+    room = size - len(marker.encode())
+    head = room // 3
+    return (
+        raw[:head].decode(errors="ignore") + marker + raw[-(room - head) :].decode(errors="ignore")
+    )
+
+
 def build_context(
     prompt: str, history: list[Turn], text: str, max_messages: int, max_tokens: int
 ) -> list[dict[str, str]]:
@@ -25,7 +37,18 @@ def build_context(
     selected = []
     for turn in reversed(history):
         cost = estimate_tokens(turn.user) + estimate_tokens(turn.assistant)
-        if len(selected) * 2 + 2 > max_messages or cost > budget:
+        if len(selected) * 2 + 2 > max_messages:
+            break
+        if cost > budget:
+            # Keep both roles and the end of the last answer for follow-up questions.
+            room = budget - 2 * estimate_tokens("")
+            if not selected and room >= 256:
+                user_size = min(
+                    len(turn.user.encode()), max(room // 2, room - len(turn.assistant.encode()))
+                )
+                selected.append(
+                    Turn(_excerpt(turn.user, user_size), _excerpt(turn.assistant, room - user_size))
+                )
             break
         selected.append(turn)
         budget -= cost

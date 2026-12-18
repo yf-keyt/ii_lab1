@@ -23,6 +23,7 @@ services:
   bot:
     profiles: ["cloud"]
     build: .
+    stop_grace_period: 90s
     restart: unless-stopped
     environment:
       BOT_TOKEN: ${BOT_TOKEN:?Задайте BOT_TOKEN}
@@ -42,12 +43,16 @@ services:
       LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-2048}
       MAX_CONCURRENT_UPDATES: ${MAX_CONCURRENT_UPDATES:-32}
       HISTORY_MAX_MESSAGES: ${HISTORY_MAX_MESSAGES:-20}
-      HISTORY_MAX_TOKENS: ${HISTORY_MAX_TOKENS:-5000}
+      HISTORY_MAX_TOKENS: ${HISTORY_MAX_TOKENS:-32768}
+      DAILY_LIMIT: ${DAILY_LIMIT:-50}
+      MINUTE_LIMIT: ${MINUTE_LIMIT:-20}
+      USER_DAILY_LIMIT: ${USER_DAILY_LIMIT:-10}
+      USER_MINUTE_LIMIT: ${USER_MINUTE_LIMIT:-5}
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-m", "app.healthcheck"]
+      test: ["CMD", "python", "-m", "app.healthcheck", "--ready"]
       interval: 10s
       timeout: 20s
       retries: 6

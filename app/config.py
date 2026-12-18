@@ -35,7 +35,12 @@ class Settings:
     llm_timeout: int = 45
     llm_max_output_tokens: int = 2048
     history_max_messages: int = 20
-    history_max_tokens: int = 5000
+    history_max_tokens: int = 32768
+    user_daily_limit: int = 10
+    user_minute_limit: int = 5
+    daily_limit: int = 50
+    minute_limit: int = 20
+    container_health: bool = False
 
     @classmethod
     def load(
@@ -127,6 +132,9 @@ class Settings:
             raise ConfigError("LLM_MODEL: некорректное имя модели.")
         if any(ord(c) < 32 for c in api_key):
             raise ConfigError("LLM_API_KEY: ключ содержит недопустимые символы.")
+        messages = integer("HISTORY_MAX_MESSAGES", 20, 2, 100)
+        if messages % 2:
+            raise ConfigError("HISTORY_MAX_MESSAGES: укажите чётное число.")
         return cls(
             bot_token=token,
             postgres_password=password,
@@ -144,6 +152,11 @@ class Settings:
             llm_reasoning_effort=effort,
             llm_timeout=integer("LLM_TIMEOUT", 45, 1, 120),
             llm_max_output_tokens=integer("LLM_MAX_OUTPUT_TOKENS", 2048, 64, 8192),
-            history_max_messages=integer("HISTORY_MAX_MESSAGES", 20, 0, 100),
-            history_max_tokens=integer("HISTORY_MAX_TOKENS", 5000, 2048, 65536),
+            history_max_messages=messages,
+            history_max_tokens=integer("HISTORY_MAX_TOKENS", 32768, 4096, 262144),
+            user_daily_limit=integer("USER_DAILY_LIMIT", 10, 1, 50),
+            user_minute_limit=integer("USER_MINUTE_LIMIT", 5, 1, 20),
+            daily_limit=integer("DAILY_LIMIT", 50, 1, 50),
+            minute_limit=integer("MINUTE_LIMIT", 20, 1, 20),
+            container_health=value("CONTAINER_HEALTH") == "1",
         )

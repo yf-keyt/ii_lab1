@@ -1,7 +1,7 @@
 [project]
 name = "itmo-tg-template"
 version = "0.1.0"
-description = "Учебный Telegram-бот: текстовое эхо и подключение PostgreSQL"
+description = "AI-ассистент студента в Telegram с OpenRouter и PostgreSQL"
 requires-python = ">=3.12,<3.13"
 
 [tool.pytest.ini_options]

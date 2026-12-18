@@ -40,19 +40,22 @@ class MemorySession:
         return self.turns[:]
 
     async def set_mode(self, mode):
+        if self.mode != mode:
+            self.turns.clear()
         self.mode = mode
-        await self.reset()
 
     async def reset(self):
         self.turns.clear()
+        self.translation_language = None
 
     async def set_temperature(self, temperature):
         self.temperature = temperature
 
     async def save_turn(self, text, answer, *, language=None):
         if language is not None and language != self.translation_language:
+            if self.translation_language:
+                self.turns.clear()
             self.translation_language = language
-            await self.reset()
         self.turns.append(Turn(text, answer))
 
 
@@ -160,7 +163,9 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
         f"Режим: /study\nМодель: {settings.llm_model}\ntemperature: 0.7"
     ]
     calls = client.complete.await_count
-    assert (await send("/translate"))[0] == "Режим: /translate. История очищена."
+    assert (await send("/translate"))[
+        0
+    ] == "Режим: /translate. История очищена.\nПришлите текст и пожелание о языке своими словами."
     assert repository.users[41].turns == []
     assert repository.users[41].mode == "translate"
     assert client.complete.await_count == calls
@@ -168,9 +173,11 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
     await send("На английский: привет")
     assert client.complete.call_args.args[0][0]["content"] == PROMPTS["translate"]
     assert client.complete.call_args.args[1] == 0.7
-    assert await send("/reset") == ["История очищена. Режим и temperature сохранены."]
+    assert await send("/reset") == [
+        "История и язык перевода сброшены. Режим и temperature сохранены."
+    ]
     assert repository.users[41].turns == []
-    assert await repository.users[41].preferences() == Preferences("translate", 0.7, "английский")
+    assert await repository.users[41].preferences() == Preferences("translate", 0.7)
     assert repository.users[42].turns == [Turn("Другая история", "Ответ")]
 
 
@@ -181,7 +188,7 @@ async def test_settings_rejects_bad_values_before_api(harness, argument):
         "Допустимые значения: /settings 0.0, 0.3, 0.7 или 1.0."
     ]
     client.complete.assert_not_awaited()
-    assert not repository.users
+    assert await repository.users[41].preferences() == Preferences("study", 0.3)
 
 
 async def test_settings_displays_saved_language_only_in_translation_mode(harness):
@@ -193,7 +200,6 @@ async def test_settings_displays_saved_language_only_in_translation_mode(harness
     client.complete.reset_mock()
     await send("/review")
     await send("/settings 0.7")
-    await send("/reset")
 
     assert await send("/settings") == [
         f"Режим: /review\nМодель: {settings.llm_model}\ntemperature: 0.7"
@@ -302,7 +308,7 @@ def test_context_trims_complete_oldest_turns_and_counts_prompt():
 
 async def test_oversized_input_never_calls_model(harness):
     send, repository, client, _ = harness
-    assert await send("я" * 4096) == ["Сообщение слишком длинное для контекста. Сократите его."]
+    assert await send("я" * 17000) == ["Сообщение слишком длинное для контекста. Сократите его."]
     client.complete.assert_not_awaited()
     assert repository.users[41].turns == []
 
