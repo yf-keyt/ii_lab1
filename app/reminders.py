@@ -50,20 +50,20 @@ class ReminderActions:
 
     async def set_timezone(self, owner_id: int, zone_name: str) -> None:
         zone = zone_for(zone_name)
-        await self.pool.execute(
-            """
-            WITH changed AS (
+        async with self.pool.acquire(timeout=5) as conn, conn.transaction():
+            changed = await conn.fetchval(
+                """
                 INSERT INTO assistant_users (user_id, timezone) VALUES ($1, $2)
                 ON CONFLICT (user_id) DO UPDATE SET timezone = EXCLUDED.timezone,
                     timezone_revision = assistant_users.timezone_revision + 1
                 WHERE assistant_users.timezone IS DISTINCT FROM EXCLUDED.timezone
                 RETURNING user_id
+                """,
+                owner_id,
+                zone.key,
             )
-            DELETE FROM agent_clarifications WHERE owner_id IN (SELECT user_id FROM changed)
-            """,
-            owner_id,
-            zone.key,
-        )
+            if changed is not None:
+                await conn.execute("DELETE FROM agent_clarifications WHERE owner_id=$1", owner_id)
 
     async def prepare(
         self, bot_id: int, update_id: int, owner_id: int, text: str, requested_at: str

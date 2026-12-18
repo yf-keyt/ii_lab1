@@ -125,6 +125,22 @@ def _delay(text: str) -> timedelta | None:
     return timedelta(minutes=value if minutes else 60 * value + extra)
 
 
+def mentions_time(text: str) -> bool:
+    value = text.casefold()
+    return bool(_INTERVAL.search(value) or _CLOCK.search(value))
+
+
+def time_evidence(original: str, reply: str, now: datetime) -> str:
+    """A complete correction replaces the earlier timestamp, never the task text."""
+    value = reply.casefold()
+    try:
+        if _INTERVAL.search(value) or (_CLOCK.search(value) and _day(value, now.date())):
+            return reply
+    except (ValueError, OverflowError):
+        raise ToolDataError("time_unclear") from None
+    return f"{original}\n{reply}"
+
+
 def checked_time(request: str, proposed: str, now: datetime, zone: str | None) -> str:
     """Verify local wall time, or compute an elapsed duration on the UTC timeline."""
     text = request.casefold()

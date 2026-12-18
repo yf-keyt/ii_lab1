@@ -50,6 +50,18 @@ class PlaceSummary(ToolModel):
     region: str | None
     district: str | None
 
+    def matches(self, city: str) -> bool:
+        name, *qualifiers = [_comparison(part) for part in city.split(",")]
+        country, region = (qualifiers + ["", ""])[:2]
+        return (
+            name == _comparison(self.name)
+            and (
+                not country
+                or country in {_comparison(self.country), _comparison(self.country_code)}
+            )
+            and (not region or region == _comparison(self.region))
+        )
+
 
 class WeatherCurrent(ToolModel):
     status: Literal["ok"] = "ok"

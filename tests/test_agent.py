@@ -242,7 +242,8 @@ async def test_free_text_reminder_only_prepares_with_trusted_owner(harness):
             "r", "add_reminder", {"text": proposed.text, "remind_at": "2026-10-13T18:30+03:00"}
         )
     )
-    reply = await agent.respond(session, OWNER, "Напомни завтра в 18:30")
+    request = f"Напомни завтра в 18:30 {proposed.text}"
+    reply = await agent.respond(session, OWNER, request)
     assert reply.proposal == proposed
     agent.reminders.prepare_on.assert_awaited_once_with(
         session.connection,
@@ -257,7 +258,7 @@ async def test_free_text_reminder_only_prepares_with_trusted_owner(harness):
     agent.mcp.read.assert_not_awaited()
 
     agent.reminders.prepare_on.side_effect = ToolDataError("reminder_past")
-    refused = await agent.respond(session, OWNER, "Напомни завтра в 18:30")
+    refused = await agent.respond(session, OWNER, request)
     assert refused.decision.reason == "reminder_past"
     assert refused.proposal is None
     assert (await agent.respond(session, OWNER, "Напомни вчера")).decision.reason == "reminder_past"

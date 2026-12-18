@@ -39,3 +39,54 @@ async def test_evaluator_records_validated_mcp_arguments_and_replaces_evidence_a
     write_json(artifact, {"second": 2})
     assert json.loads(artifact.read_bytes()) == {"second": 2}
     assert sorted(tmp_path.iterdir()) == [artifact]
+
+
+@pytest.fixture(scope="module")
+def archived_cases():
+    from pathlib import Path
+
+    directory = Path(__file__).resolve().parents[1] / "docs/evaluation"
+    dataset = json.loads((directory / "lab2-routing.json").read_bytes())
+    recording = json.loads((directory / "lab2-run-2026-12-10.json").read_bytes())
+    assert len(recording["cases"]) == len(dataset["cases"]) == 12
+    return dataset, recording
+
+
+@pytest.mark.parametrize("index", range(12))
+async def test_replay_archived_calls_against_new_policy_without_live_llm(archived_cases, index):
+    """Replay the recorded calls. Text responses were not retained, so we stub those."""
+    from unittest.mock import AsyncMock
+
+    from app.agent import Agent
+    from app.agent_audit import RequestOwner
+    from app.config import Settings
+    from app.dialogue import Dialogue
+    from app.llm import Completion, LLMClient, ToolCall, ToolCallCompletion
+    from app.mcp_client import Catalog
+    from app.mcp_server import TOOLS
+    from scripts.evaluate_lab2 import EvaluationSession
+
+    dataset, recording = archived_cases
+    case = dataset["cases"][index]
+    record = recording["cases"][case["id"]]
+    now = datetime.fromisoformat(recording["conditions"]["now"])
+    zone = recording["conditions"]["timezone"]
+    boundary = EvaluationBoundaries(Catalog(TOOLS, ()), now, zone)
+    llm = AsyncMock(spec=LLMClient)
+    settings = Settings(bot_token="synthetic", postgres_password="fake")
+    agent = Agent(Dialogue(llm, settings), boundary, boundary, clock=lambda: now)
+    proposed = tuple(
+        ToolCall(str(n), c["name"], c["arguments"]) for n, c in enumerate(record["proposed_calls"])
+    )
+    if proposed:
+        llm.complete_with_tools.side_effect = [
+            ToolCallCompletion(proposed, None, {}),
+            Completion('{"order":"original"}', {}, "stop"),
+        ]
+    else:
+        llm.complete_with_tools.return_value = Completion(
+            json.dumps({"action": record["actual_action"], "message": "Учебный пример"}), {}, "stop"
+        )
+    answer = await agent.respond(EvaluationSession(zone), RequestOwner(1, 1, index), case["query"])
+    assert (boundary.action or answer.decision.action) == case["expected_action"]
+    assert boundary.arguments == case["expected_arguments"]

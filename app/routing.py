@@ -1,22 +1,40 @@
-"""Policy for unverified text. Only MCP results can supply operational answers."""
+"""Restrictions on unsupported claims. Tool selection stays with the LLM."""
 
 import unicodedata
 
 
+def _normalized(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
+
+
 def _words(text: str) -> list[str]:
-    value = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
+    value = _normalized(text)
     return "".join(c if c.isalnum() else " " for c in value).split()
 
 
+def grounded_subject(subject: str, *messages: str) -> bool:
+    """Keep punctuation in values such as amounts, signed numbers and code."""
+    task = " ".join(_normalized(subject).split()).strip(" .!?")
+    if not task:
+        return False
+    for message in messages:
+        source = " ".join(_normalized(message).split())
+        before, match, after = source.partition(task)
+        if match and not before[-1:].isalnum() and not after[:1].isalnum():
+            return True
+    return False
+
+
 def discussion(text: str) -> bool:
-    """A quotation or a programming question need not invoke any service."""
-    start = " ".join(_words(text)[:4])
+    """Quotation, translation, and programming tasks have no tool authority."""
+    words = _words(text)
+    start = " ".join(words[:4])
+    if start.startswith(("переведи ", "перевести ", "translate ", "приведи пример ")):
+        return True
+    if "заодно" in words:
+        return False
     return start.startswith(
         (
-            "переведи ",
-            "перевести ",
-            "translate ",
-            "приведи пример ",
             "что такое ",
             "объясни как ",
             "как работает ",
@@ -26,42 +44,59 @@ def discussion(text: str) -> bool:
     )
 
 
-def requested_service(text: str) -> str | None:
-    """A conservative veto on plain answers, not a way to invoke a tool."""
+def requested_services(text: str) -> set[str]:
+    """Conservative veto on unverified replies. These rules never initiate a call."""
     if discussion(text):
-        return None
+        return set()
     words = _words(text)
-    if any(w.startswith(("напомн", "напоминан", "remind")) for w in words):
-        return "add_reminder"
-    if any(
-        w.startswith(
-            (
-                "погод",
-                "градус",
-                "зонт",
-                "дожд",
-                "осадк",
-                "прогноз",
-                "температур",
-                "weather",
-                "rain",
-                "umbrella",
-            )
+    terms = set(words)
+    phrase = " ".join(words)
+    if any(w.startswith(("напомн", "напомина", "оповести", "remind")) for w in words):
+        return {"add_reminder"}
+    services = set()
+    if (
+        any(
+            w.startswith(("погод", "зонт", "дожд", "осадк", "снег", "weather", "rain", "umbrella"))
+            for w in words
         )
-        for w in words
+        or ("температур" in phrase or "градус" in phrase or "прогноз" in phrase)
+        and bool(
+            terms
+            & {
+                "воздуха",
+                "сейчас",
+                "сегодня",
+                "улице",
+                "городе",
+                "завтра",
+                "сколько",
+                "там",
+                "какая",
+                "какой",
+                "ветра",
+                "здесь",
+            }
+        )
     ):
-        return "get_weather"
-    if any(
-        w in {"пары", "пара", "пар", "пару", "парах", "classes", "class", "schedule"}
-        or w.startswith(("расписани", "заняти", "лекци", "семинар", "урок"))
-        for w in words
+        services.add("get_weather")
+    if terms & {"пары", "пара", "пар", "парах", "classes", "schedule"} or any(
+        w.startswith(("расписани", "заняти", "лекци", "семинар", "урок")) for w in words
     ):
-        return "get_schedule"
-    return None
+        services.add("get_schedule")
+    return services
+
+
+def reminder_requested(text: str) -> bool:
+    words = _words(text)
+    return not any(
+        before == "не"
+        and verb.startswith(("напом", "оповест", "став", "созда", "добав", "запис", "дела"))
+        for before, verb in zip(words, words[1:], strict=False)
+    )
 
 
 def unsupported_claim(message: str) -> bool:
-    """Reject unsolicited operation receipts even for unrelated user input."""
+    """Reject unsolicited operation receipts and data presented as current facts."""
     words = _words(message)
     if any(w.startswith(("напомню", "напомним")) for w in words):
         return True
@@ -86,9 +121,27 @@ def unsupported_claim(message: str) -> bool:
     )
     if reminder and receipt:
         return True
-    if "°" in message and any(w in {"сейчас", "сегодня", "now", "current"} for w in words):
+    if "°" in message and any(w.isdecimal() for w in words):
         return True
-    return False
+    facts = requested_services(message)
+    timed = ":" in message and any(w.isdecimal() for w in words)
+    return bool(
+        facts
+        and (
+            timed
+            or set(words)
+            & {
+                "нет",
+                "сейчас",
+                "сегодня",
+                "завтра",
+                "now",
+                "current",
+                "today",
+                "tomorrow",
+            }
+        )
+    )
 
 
 def cancellation(text: str) -> bool:
@@ -103,11 +156,27 @@ def cancellation(text: str) -> bool:
     }
 
 
-def starts_new_request(text: str) -> bool:
+def starts_new_request(text: str, *, awaiting_subject: bool = False) -> bool:
     words = _words(text)
+    services = requested_services(text)
     return bool(words) and (
-        requested_service(text) is not None
+        (bool(services) and not awaiting_subject)
+        or "add_reminder" in services
+        or (bool(services) and text.rstrip().endswith("?"))
         or discussion(text)
-        or words[0] in {"объясни", "расскажи", "напиши", "сравни", "реши", "покажи", "почему"}
-        or text.rstrip().endswith("?")
+        or words[0]
+        in {
+            "объясни",
+            "расскажи",
+            "напиши",
+            "сравни",
+            "реши",
+            "покажи",
+            "почему",
+            "как",
+            "что",
+            "какая",
+            "какие",
+            "кто",
+        }
     )

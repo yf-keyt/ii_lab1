@@ -240,3 +240,66 @@ async def test_false_claim_is_neither_a_turn_nor_successful_audit(live):
     assert (await last_decision(s.pool, s.bot.id, 41))["reason"] == "ungrounded"
     for table in ("assistant_turns", "pending_reminders", "reminders"):
         assert not await s.pool.fetchval(f"SELECT count(*) FROM {table}")
+
+
+async def test_followup_can_correct_a_bad_model_date_and_user_clock(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+    s.llm.side_effect = [
+        reminder("2090-10-12T10:00"),
+        reminder("2090-10-13T18:00"),
+    ]
+    first = await s.send("Напомни 2090-10-12 в 25:00 проверить отчёт", 2)
+    assert not first.reply_markup and "Уточните" in first.text
+    corrected = await s.send("2090-10-13 18:00", 3)
+    assert corrected.reply_markup and "2090-10-13" in corrected.text
+    assert await s.pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+
+
+async def test_surviving_a_question_mark_and_bot_isolation(live):
+    from app.agent_audit import RequestOwner
+    from app.clarifications import routing_state
+
+    s = live
+    await s.send("/timezone UTC", 1)
+    s.llm.side_effect = [
+        text_reply("clarify", "Во сколько?"),
+        reminder("2090-10-13T18:00"),
+    ]
+    await s.send("Напомни 2090-10-13 проверить отчёт", 2)
+    async with s.pool.acquire() as db:
+        other = await routing_state(db, RequestOwner(s.bot.id + 1, 41, 3))
+        assert not other.pending
+    corrected = await s.send("В 18:00?", 3)
+    assert corrected.reply_markup and "2090-10-13" in corrected.text
+
+
+async def test_reminder_requires_the_actual_subject_and_uses_the_users_reply(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+    s.llm.side_effect = [
+        reminder("2090-10-13T19:00"),
+        calls(
+            ToolCall(
+                "x",
+                "add_reminder",
+                {"text": "проверить расписание", "remind_at": "2090-10-13T19:00"},
+            )
+        ),
+    ]
+    first = await s.send("Напомни 2090-10-13 в 19:00", 2)
+    assert not first.reply_markup and "О чём" in first.text
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+    second = await s.send("проверить расписание", 3)
+    assert second.reply_markup and "проверить расписание" in second.text
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
+
+
+async def test_expired_input_is_removed_on_next_request(live):
+    s = live
+    s.llm.return_value = text_reply("clarify", "Во сколько?")
+    await s.send("Напомни про доклад", 1)
+    await s.pool.execute("UPDATE agent_clarifications SET expires_at=clock_timestamp()")
+    s.llm.return_value = text_reply("respond", "Учебный ответ")
+    await s.send("Что такое массив?", 2)
+    assert await s.pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0

@@ -42,10 +42,14 @@ class RoutingState:
 
 async def routing_state(conn: asyncpg.Connection, owner: RequestOwner) -> RoutingState:
     row = await conn.fetchrow(
-        """SELECT u.timezone, u.timezone_revision, c.update_id, c.request, c.question
+        """WITH expired AS (
+               DELETE FROM agent_clarifications
+               WHERE bot_id=$1 AND owner_id=$2 AND expires_at <= statement_timestamp()
+           )
+           SELECT u.timezone, u.timezone_revision, c.update_id, c.request, c.question
            FROM assistant_users u LEFT JOIN agent_clarifications c
              ON c.owner_id=u.user_id AND c.bot_id=$1 AND c.update_id<>$3
-               AND c.expires_at > clock_timestamp()
+               AND c.expires_at > statement_timestamp()
            WHERE u.user_id=$2""",
         owner.bot,
         owner.user,
