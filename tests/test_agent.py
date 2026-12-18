@@ -8,6 +8,7 @@ from mcp import types
 from app.agent import Agent, _draft_time
 from app.agent_audit import RequestOwner
 from app.agent_mcp import MCPTools
+from app.clarifications import RoutingState
 from app.config import Settings
 from app.dialogue import Dialogue
 from app.llm import Completion, LLMClient, LLMError, ToolCall, ToolCallCompletion
@@ -85,7 +86,13 @@ def harness():
     session.history = AsyncMock(return_value=[])
     session.save_turn = AsyncMock()
     session.connection = AsyncMock()
+    session.connection.transaction = MagicMock(return_value=AsyncMock())
     session.connection.fetchval.return_value = "Europe/Moscow"
+    session.connection.fetchrow.return_value = {
+        "timezone": "Europe/Moscow",
+        "timezone_revision": 0,
+        "update_id": None,
+    }
     return Agent(Dialogue(client, settings), mcp, reminders, clock=lambda: TIME), session
 
 
@@ -238,15 +245,22 @@ async def test_free_text_reminder_only_prepares_with_trusted_owner(harness):
     reply = await agent.respond(session, OWNER, "Напомни завтра в 18:30")
     assert reply.proposal == proposed
     agent.reminders.prepare_on.assert_awaited_once_with(
-        session.connection, OWNER.bot, OWNER.update, OWNER.user, proposed.text, "2026-10-13T18:30"
+        session.connection,
+        OWNER.bot,
+        OWNER.update,
+        OWNER.user,
+        proposed.text,
+        "2026-10-13T18:30",
+        state=RoutingState("Europe/Moscow", 0),
     )
     assert all(proposed.text not in str(arg) for arg in session.connection.execute.call_args.args)
     agent.mcp.read.assert_not_awaited()
 
     agent.reminders.prepare_on.side_effect = ToolDataError("reminder_past")
-    refused = await agent.respond(session, OWNER, "Напомни вчера")
+    refused = await agent.respond(session, OWNER, "Напомни завтра в 18:30")
     assert refused.decision.reason == "reminder_past"
     assert refused.proposal is None
+    assert (await agent.respond(session, OWNER, "Напомни вчера")).decision.reason == "reminder_past"
 
 
 def test_reminder_offset_must_come_from_original_request():

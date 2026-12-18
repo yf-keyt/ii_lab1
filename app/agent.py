@@ -5,7 +5,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -20,7 +20,8 @@ from app.agent_audit import (
     save_weather_choice,
 )
 from app.agent_mcp import AGENT_TOOLS, MAX_TOOL_CALLS, MCPTools, ReadCall
-from app.context import InputTooLong, build_context
+from app.clarifications import RoutingState, ask_again, forget, routing_state
+from app.context import InputTooLong, build_context, estimate_tokens
 from app.dialogue import Dialogue
 from app.llm import Completion, FunctionTool, LLMError, ToolCall, ToolCallCompletion
 from app.mcp_client import DiscoveryError
@@ -28,6 +29,14 @@ from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.prompts import PROMPTS
 from app.reminder_time import ReminderText, zone_for
 from app.reminders import Proposal, ReminderActions
+from app.request_time import checked_time, relative_days
+from app.routing import (
+    cancellation,
+    discussion,
+    requested_service,
+    starts_new_request,
+    unsupported_claim,
+)
 from app.schedule import DailySchedule, ScheduleQuery
 from app.storage import UserSession
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
@@ -194,6 +203,8 @@ class Agent:
                 )
             else:
                 reply = await self._route(session, owner, text, started, preferences.temperature)
+        except ToolDataError as exc:
+            reply = AgentReply(str(exc), _reason(exc.code))
         except InputTooLong:
             reply = AgentReply(
                 "Сообщение слишком длинное для контекста. Сократите его.", _reason("long")
@@ -217,35 +228,73 @@ class Agent:
         return reply
 
     async def _route(self, session, owner, text, now, temperature) -> AgentReply:
+        state = await routing_state(session.connection, owner)
+        prior = state.pending
+        if prior and (cancellation(text) or starts_new_request(text)):
+            await forget(session.connection, owner, prior)
+            if cancellation(text):
+                return AgentReply("Уточнение отменено.", Decision("respond", reason="dismissed"))
+            state = replace(state, pending=None)
+
+        request = f"{state.pending.request}\n{text}" if state.pending else text
+        reply = await self._decide(session, owner, state, text, request, now, temperature)
+        if reply.decision.reason in {"missing", "time_missing", "time_unclear"}:
+            if len(request) > 4096 or len(reply.text) > 500:
+                raise InputTooLong
+            await ask_again(session.connection, owner, state, request, reply.text)
+        elif state.pending and not reply.proposal and reply.decision.outcome != "unavailable":
+            await forget(session.connection, owner, state.pending)
+        return reply
+
+    async def _decide(self, session, owner, state, text, request, now, temperature) -> AgentReply:
         try:
             catalog = await self.mcp.catalog()
         except DiscoveryError:
             catalog = None
         tools = catalog.function_tools(AGENT_TOOLS) if catalog else ()
         offered = {tool.name for tool in tools}
-        zone = await session.connection.fetchval(
-            "SELECT timezone FROM assistant_users WHERE user_id = $1", owner.user
-        )
-        local_now = now.astimezone(zone_for(zone)) if zone else now
+        service = requested_service(request)
+        zone = state.zone
+        local_now = now.astimezone(zone_for(zone)) if zone else now.astimezone(UTC)
+        settings = self.dialogue.settings
+        school_day = now.astimezone(zone_for(settings.schedule_timezone)).date()
         prompt = (
             f"{PROMPTS['study']}\n\n{ROUTING_RULES}\n"
-            f"Текущее время: {local_now.isoformat()}. Зона пользователя: {zone or 'не задана'}."
+            f"Время запроса: {local_now.isoformat()}. Зона пользователя: {zone or 'не задана'}.\n"
+            f"Только для расписания сегодня {school_day} ({settings.schedule_timezone})."
         )
-        settings = self.dialogue.settings
+        followup = []
+        if state.pending:
+            followup = [
+                {"role": "user", "content": state.pending.request},
+                {"role": "assistant", "content": state.pending.question},
+            ]
         context = build_context(
-            PROMPTS["study"],
+            prompt,
             await session.history(),
             text,
             settings.history_max_messages,
-            settings.history_max_tokens,
+            settings.history_max_tokens - sum(estimate_tokens(m["content"]) for m in followup),
         )
-        context[0] = {"role": "system", "content": prompt}
+        context[-1:-1] = followup
         answer = await self.dialogue.client.complete_with_tools(context, temperature, tools)
         if isinstance(answer, Completion):
             result = await self._text_decision(answer.text, context, temperature, offered)
-            if result.action == "unavailable":
+            if result.action == "unavailable" or (service and service not in offered):
                 return AgentReply(ERROR_MESSAGES["mcp_unavailable"], _reason("mcp_unavailable"))
             rendered = _safe_content(result.message, prompt)
+            if service and result.action == "clarify":
+                # Never relay free-form claims disguised as a clarification.
+                rendered = {
+                    "add_reminder": "Во сколько напомнить?",
+                    "get_schedule": "За какую дату показать расписание?",
+                    "get_weather": "Для какого города узнать погоду?",
+                }[service]
+            elif service or (unsupported_claim(rendered) and not discussion(request)):
+                return AgentReply(
+                    "Не удалось подтвердить результат. Повторите запрос или проверьте /tools.",
+                    _reason("ungrounded"),
+                )
             if result.action == "clarify":
                 return AgentReply(
                     rendered, Decision("clarify", outcome="clarify", reason="missing")
@@ -267,12 +316,30 @@ class Agent:
                     "Отправьте запрос на напоминание отдельно.",
                     Decision("clarify", outcome="clarify", reason="mixed"),
                 )
-            return await self._prepare(session, owner, text, calls[0])
+            if service != "add_reminder":
+                return AgentReply(
+                    "Для напоминания явно укажите действие и время.", _reason("ungrounded")
+                )
+            return await self._prepare(session, owner, request, calls[0], state, now)
+        if service == "add_reminder" or discussion(request):
+            return AgentReply(
+                "Уточните действие. Для проверки используйте /tools.", _reason("ungrounded")
+            )
         try:
             requests = tuple(self._read_call(call) for call in calls)
         except ValidationError:
             return AgentReply(ERROR_MESSAGES["invalid_arguments"], _reason("invalid_arguments"))
-        return await self._read(session, owner, text, requests, calls, temperature)
+        dates = relative_days(request, school_day)
+        if dates and sum(r.name == "get_schedule" for r in requests) == 1 and len(set(dates)) == 1:
+            # Keep both the executed call and the provenance sent back to the model consistent.
+            calls = tuple(
+                replace(c, arguments={"date": dates[0].isoformat()})
+                if c.name == "get_schedule"
+                else c
+                for c in calls
+            )
+            requests = tuple(self._read_call(call) for call in calls)
+        return await self._read(session, owner, request, requests, calls, temperature)
 
     async def _text_decision(self, answer, context, temperature, offered) -> TextDecision:
         value = answer.strip()
@@ -289,7 +356,7 @@ class Agent:
         names = ", ".join(sorted(offered)) or "нет"
         recovery = [
             {"role": "system", "content": f"{RECOVERY_PROMPT}\nДоступные инструменты: {names}."},
-            context[-1],
+            *context[1:],
             {"role": "assistant", "content": answer},
             {"role": "user", "content": "Верни итоговое решение для предыдущего запроса."},
         ]
@@ -307,30 +374,20 @@ class Agent:
         except (ValidationError, ValueError):
             raise LLMError("invalid") from None
 
-    async def _prepare(self, session, owner, text: str, call: ToolCall) -> AgentReply:
+    async def _prepare(
+        self, session, owner, text: str, call: ToolCall, state: RoutingState, now: datetime
+    ) -> AgentReply:
         try:
             draft = ReminderCandidate.model_validate(call.arguments)
-            if re.search(
-                r"\b(?:утром|дн[её]м|вечером|ночью)\b", text, re.IGNORECASE
-            ) and not re.search(
-                r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\bв\s+(?:[01]?\d|2[0-3])\b"
-                r"|\b(?:полдень|полночь|через)\b",
-                text,
-                re.IGNORECASE,
-            ):
-                return AgentReply(
-                    "Во сколько напомнить?",
-                    Decision(
-                        "clarify",
-                        ("add_reminder",),
-                        verification="failed",
-                        outcome="clarify",
-                        reason="missing",
-                    ),
-                )
-            moment = _draft_time(draft.remind_at, text)
+            moment = checked_time(text, _draft_time(draft.remind_at, text), now, state.zone)
             proposal = await self.reminders.prepare_on(
-                session.connection, owner.bot, owner.update, owner.user, draft.text, moment
+                session.connection,
+                owner.bot,
+                owner.update,
+                owner.user,
+                draft.text,
+                moment,
+                state=state,
             )
             if proposal.state != "pending":
                 raise ToolDataError(

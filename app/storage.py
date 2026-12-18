@@ -44,7 +44,13 @@ class UserSession:
         return [Turn(row["user_text"], row["assistant_text"]) for row in reversed(rows)]
 
     async def reset(self) -> None:
-        await self.connection.execute("DELETE FROM assistant_turns WHERE user_id=$1", self.user_id)
+        async with self.connection.transaction():
+            await self.connection.execute(
+                "DELETE FROM agent_clarifications WHERE owner_id=$1", self.user_id
+            )
+            await self.connection.execute(
+                "DELETE FROM assistant_turns WHERE user_id=$1", self.user_id
+            )
 
     async def set_mode(self, mode: str) -> None:
         if mode not in PROMPTS:

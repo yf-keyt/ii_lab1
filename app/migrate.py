@@ -14,6 +14,7 @@ MIGRATION_FILES = (
     "003_user_timezone.sql",
     "004_reminders.sql",
     "005_agent_audit.sql",
+    "006_clarifications.sql",
 )
 
 V2_COLUMNS = {

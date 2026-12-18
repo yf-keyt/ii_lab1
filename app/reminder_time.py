@@ -47,6 +47,13 @@ def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def parse_time(value: str) -> datetime:
+    try:
+        return _parse_time(value)
+    except ValueError:
+        raise ToolDataError("invalid_arguments") from None
+
+
 def _aware_iso(value: str) -> str:
     moment = _parse_time(value)
     if moment.utcoffset() is None:
@@ -72,7 +79,7 @@ class ReminderReceipt(ToolModel):
 
 def normalize_time(value: str, zone_name: str | None) -> tuple[datetime, str]:
     try:
-        moment = _parse_time(value)
+        moment = parse_time(value)
         zone = zone_for(zone_name) if zone_name else None
         offset = moment.utcoffset()
         if offset is not None:

@@ -1,0 +1,242 @@
+import asyncio
+import os
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiogram import Bot, Dispatcher
+from aiogram.methods import SendMessage
+from aiogram.types import Chat, Message, Update, User
+from test_agent import calls, text_reply
+from test_integration import database as database
+
+from app.agent import Agent
+from app.agent_audit import last_decision
+from app.agent_mcp import MCPTools
+from app.db import create_pool
+from app.dialogue import Dialogue
+from app.handlers.assistant import create_router
+from app.handlers.reminders import create_reminder_router
+from app.llm import LLMClient, LLMError, ToolCall
+from app.mcp_client import Catalog
+from app.mcp_server import TOOLS
+from app.reminders import ReminderActions
+from app.storage import Repository
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(os.environ.get("RUN_INTEGRATION") != "1", reason="PostgreSQL Docker"),
+]
+
+
+@pytest.fixture
+async def live(database):
+    settings, *_ = database
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        await repository.initialize()
+        bot = Bot(settings.bot_token)
+        bot.session = AsyncMock()
+        client = AsyncMock(spec=LLMClient)
+        mcp = AsyncMock(spec=MCPTools)
+        mcp.catalog.return_value = Catalog(TOOLS, ())
+        dialogue = Dialogue(client, settings)
+        actions = ReminderActions(pool, settings.bot_token)
+        now = datetime.now(UTC).replace(microsecond=0)
+        agent = Agent(dialogue, mcp, actions, clock=lambda: now)
+        dispatcher = Dispatcher()
+        dispatcher.include_router(create_reminder_router(actions, AsyncMock(), pool))
+        dispatcher.include_router(create_router(repository, dialogue, agent))
+        sent = {}
+
+        async def transport(bot, method, **kwargs):
+            if isinstance(method, SendMessage):
+                sent[method.chat_id] = method
+            return True
+
+        bot.session.side_effect = transport
+
+        async def send(value, update, user=41):
+            message = Message(
+                message_id=update,
+                date=now,
+                chat=Chat(id=user, type="private"),
+                from_user=User(id=user, is_bot=False, first_name="Demo"),
+                text=value,
+            )
+            sent.pop(user, None)
+            await dispatcher.feed_update(bot, Update(update_id=update, message=message))
+            return sent[user]
+
+        yield SimpleNamespace(
+            pool=pool,
+            llm=client.complete_with_tools,
+            send=send,
+            actions=actions,
+            bot=bot,
+            now=now,
+            repo=repository,
+        )
+        await bot.session.close()
+
+
+def reminder(when):
+    return calls(ToolCall("q", "add_reminder", {"text": "проверить отчёт", "remind_at": when}))
+
+
+async def test_clarify_is_private_survives_failure_and_is_consumed(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+    day = (s.now + timedelta(days=1)).date()
+    s.llm.side_effect = [
+        text_reply("clarify", "Во сколько?"),
+        text_reply("respond", "Ответ"),
+        LLMError("timeout"),
+        reminder(f"{day}T19:00"),
+        text_reply("respond", "Ответ"),
+    ]
+    first = "Напомни завтра проверить отчёт"
+    assert "сколько" in (await s.send(first, 2)).text.lower()
+    await s.send("В 19:00", 3, 42)
+    assert first not in str(s.llm.call_args.args[0])
+    await s.repo.initialize()
+    await s.send("В 19:00", 4)
+    offer = await s.send("В 19:00", 5)
+    messages = s.llm.call_args.args[0]
+    assert first in str(messages) and "сколько" in str(messages).lower()
+    assert messages[-1]["content"] == "В 19:00"
+    assert offer.reply_markup and "19:00" in offer.text and "проверить отчёт" in offer.text
+    assert await s.pool.fetchval("SELECT count(*) FROM reminders") == 0
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
+    assert first not in str(await last_decision(s.pool, s.bot.id, 41))
+    await s.send("Объясни множества", 6)
+    assert first not in str(s.llm.call_args.args[0])
+
+
+@pytest.mark.parametrize("restore", [False, True])
+async def test_zone_race_during_model_response_never_reschedules_or_replaces(live, restore):
+    s = live
+    await s.send("/timezone Europe/Moscow", 1)
+    prior = await s.actions.prepare(s.bot.id, 99, 41, "первая", "2090-10-10T12:00")
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def delayed(messages, *args, **kwargs):
+        assert "Europe/Moscow" in messages[0]["content"]
+        entered.set()
+        await finish.wait()
+        return reminder((s.now + timedelta(hours=5)).replace(tzinfo=None).isoformat())
+
+    s.llm.side_effect = delayed
+    async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
+        work = tasks.create_task(s.send("Напомни проверить отчёт через два часа", 2))
+        await entered.wait()
+        assert "UTC" in (await s.send("/timezone UTC", 3)).text
+        if restore:
+            await s.actions.set_timezone(41, "Europe/Moscow")
+        finish.set()
+    reply = work.result()
+    assert not reply.reply_markup and "пояс" in reply.text and "повтор" in reply.text.lower()
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
+    assert (
+        await s.pool.fetchval("SELECT state FROM pending_reminders WHERE id=$1", prior.id)
+        == "pending"
+    )
+    assert await s.pool.fetchval("SELECT count(*) FROM reminders") == 0
+    assert (await last_decision(s.pool, s.bot.id, 41))["reason"] == "timezone_changed"
+
+
+@pytest.mark.parametrize(
+    "command", ["отмена", "/reset", "/review", "/timezone Europe/Moscow", "Объясни множества"]
+)
+async def test_abandoned_question_is_not_replayed(live, command):
+    s = live
+    await s.send("/timezone UTC", 1)
+    first = "Напомни вечером проверить отчёт"
+    s.llm.return_value = reminder("2090-10-10T12:00")
+    assert "сколько" in (await s.send(first, 2)).text
+    s.llm.return_value = text_reply("respond", "Ответ")
+    answer = await s.send(command, 3)
+    if command == "отмена":
+        assert "отменено" in answer.text and s.llm.await_count == 1
+    if command == "Объясни множества":
+        assert first not in str(s.llm.call_args.args[0])
+    assert await s.pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+
+
+async def test_expiry_and_duplicate_do_not_revive_a_request(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+    first = "Напомни проверить отчёт"
+    s.llm.return_value = text_reply("clarify", "Во сколько?")
+    await s.send(first, 2)
+    query = "SELECT expires_at FROM agent_clarifications WHERE owner_id=41"
+    ends = await s.pool.fetchval(query)
+    await s.send(first, 2)
+    assert await s.pool.fetchval(query) == ends
+    assert str(s.llm.call_args.args[0]).count(first) == 1
+    await s.send("завтра", 3)
+    assert await s.pool.fetchval(query) == ends
+    await s.pool.execute("UPDATE agent_clarifications SET expires_at=clock_timestamp()")
+    s.llm.return_value = reminder("2090-10-10T19:00")
+    response = await s.send("В 19:00", 4)
+    assert first not in str(s.llm.call_args.args[0]) and not response.reply_markup
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+
+
+async def test_timeout_while_generating_does_not_authorize_an_expired_followup(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+    s.llm.return_value = text_reply("clarify", "Во сколько?")
+    await s.send("Напомни завтра проверить отчёт", 2)
+
+    async def expire(messages, *args, **kwargs):
+        await s.pool.execute("UPDATE agent_clarifications SET expires_at=clock_timestamp()")
+        return reminder(f"{(s.now + timedelta(days=1)).date()}T19:00")
+
+    s.llm.side_effect = expire
+    answer = await s.send("В 19:00", 3)
+    assert not answer.reply_markup and "не действует" in answer.text
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+
+
+async def test_noop_zone_does_not_invalidate_and_duration_is_exact(live):
+    s = live
+    await s.send("/timezone Europe/Moscow", 1)
+
+    async def same_zone(messages, *args, **kwargs):
+        await s.actions.set_timezone(41, "Europe/Moscow")
+        return reminder("2090-11-02T03:00")
+
+    s.llm.side_effect = same_zone
+    offer = await s.send("Через два часа напомни проверить отчёт", 2)
+    assert offer.reply_markup
+    assert await s.pool.fetchval("SELECT remind_at FROM pending_reminders") == s.now + timedelta(
+        hours=2
+    )
+    assert await s.pool.fetchval("SELECT count(*) FROM reminders") == 0
+
+
+async def test_new_question_cannot_restore_context_after_concurrent_zone_change(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+
+    async def change(messages, *args, **kwargs):
+        await s.actions.set_timezone(41, "Europe/Moscow")
+        return text_reply("clarify", "Во сколько?")
+
+    s.llm.side_effect = change
+    answer = await s.send("Напомни про отчёт", 2)
+    assert "пояс" in answer.text
+    assert await s.pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+
+
+async def test_false_claim_is_neither_a_turn_nor_successful_audit(live):
+    s = live
+    s.llm.return_value = text_reply("respond", "Напоминание создано.")
+    reply = await s.send("Напомни завтра в 12:00 проверить отчёт", 1)
+    assert not reply.reply_markup and "создано" not in reply.text
+    assert (await last_decision(s.pool, s.bot.id, 41))["reason"] == "ungrounded"
+    for table in ("assistant_turns", "pending_reminders", "reminders"):
+        assert not await s.pool.fetchval(f"SELECT count(*) FROM {table}")

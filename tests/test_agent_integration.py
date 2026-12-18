@@ -118,7 +118,7 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
                     {},
                 ),
             ]
-            offer = (await send("Напомни проверить", update=3))[0]
+            offer = (await send(f"Напомни проверить {future.isoformat()}", update=3))[0]
             assert offer.reply_markup is not None
             assert await pool.fetchval("SELECT count(*) FROM reminders") == 0
             button = offer.reply_markup.inline_keyboard[0][0]
