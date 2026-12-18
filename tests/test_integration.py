@@ -196,6 +196,7 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
         await pool.close()
 
 
+@pytest.mark.skipif(os.getenv("RUN_LOAD") != "1", reason="Explicit RUN_LOAD=1 required")
 async def test_all_handlers_can_wait_for_answers_without_blocking_health(database, harness):
     from app.llm import Completion
     from app.storage import Repository

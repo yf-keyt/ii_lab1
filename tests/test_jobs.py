@@ -276,3 +276,35 @@ async def test_history_schema_and_health(system):
     with pytest.raises(asyncpg.UndefinedColumnError):
         await s.repo.initialize()
     assert (await health_result(h, readiness=True))[0] == 503
+
+
+async def test_failed_reply_expires_and_old_dedup_records_are_pruned(system):
+    s = system
+
+    def offline(method):
+        raise TelegramNetworkError(method, "down")
+
+    s.fail = offline
+    await s.send(1, "Старт")
+    await s.pool.execute("UPDATE lab1_inbox SET created=now()-interval '25 hours'")
+    s.fail = None
+    await s.send(2, "/retry")
+    assert s.received[-1].startswith("Нет сохранённого")
+    s.model.complete.assert_awaited_once()
+    await s.pool.execute("UPDATE lab1_inbox SET created=now()-interval '3 days'")
+    cleaned = asyncio.Event()
+    s.fail = lambda method: cleaned.set()
+    await s.inbox.ingest([incoming(3, "/settings")])
+    runner = asyncio.create_task(s.inbox.run())
+    try:
+        # The first pickup happens after housekeeping has committed.
+        async with asyncio.timeout(4):
+            await cleaned.wait()
+    finally:
+        s.inbox.stop()
+        await runner
+    # A recent quota reservation must survive even if the request itself is old.
+    assert await s.pool.fetchval("SELECT count(*) FROM lab1_inbox WHERE update_id=2") == 0
+    row = await s.pool.fetchrow("SELECT * FROM lab1_inbox WHERE update_id=1")
+    assert row["update_id"] == 1 and row["payload"] is None and row["state"] == "done"
+    assert await s.pool.fetchval("SELECT count(*) FROM lab1_calls") == 1
