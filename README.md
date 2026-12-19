@@ -226,7 +226,9 @@ GRANT EXECUTE ON FUNCTION public.consume_reminder(uuid, text, text, timestamptz)
 недоступно». У этой функции нет MCP-обработчика. Обязательные метрики по
 12 эталонным запросам приведены в [отчёте ЛР2](docs/lab2-report.md). Для повторения
 достаточно отдельного файла для результатов и локального ключа бесплатного
-OpenRouter. Скрипт отправляет только синтетические запросы из набора и не
+OpenRouter. В серии 19 декабря используется `LLM_MODEL=nvidia/nemotron-3.5-super-vl:free`,
+`LLM_REASONING_EFFORT=none`, `LLM_TIMEOUT=45`, `HISTORY_MAX_TOKENS=8192`.
+Предел 1024 токена и temperature 0.3 задаёт сам оценщик. Скрипт отправляет только синтетические запросы из набора и не
 создаёт напоминаний.
 
 ```bash
