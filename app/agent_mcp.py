@@ -64,7 +64,7 @@ class MCPTools:
                         self.observation.record("unavailable")
                     self._catalog = None
                     self._expires = time.monotonic() + 3
-                    logger.warning("MCP discovery unavailable: %s", exc)
+                    logger.warning("MCP discovery unavailable: %s", type(exc).__name__)
             if self._catalog is None:
                 raise DiscoveryError("Каталог MCP недоступен.")
             return self._catalog

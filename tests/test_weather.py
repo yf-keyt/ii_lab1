@@ -13,6 +13,7 @@ from app.weather import Weather, WeatherQuery
 
 KAZAN = {
     "id": 551487,
+    "population": 1000,
     "name": "Казань",
     "country": "Россия",
     "country_code": "RU",
@@ -78,11 +79,12 @@ async def weather_api(monkeypatch):
 
 async def test_exact_weather_fields_and_units(weather_api):
     state, session = weather_api
-    state["geo"]["results"] += [{**KAZAN, "id": 1, "name": "Казань-Омга"}]
+    state["geo"]["results"] += [{**KAZAN, "id": 1, "name": "Казанский"}]
     result = await Weather(session).for_city(WeatherQuery(city="  Казань  "))
     assert result.model_dump(mode="json") == {
         "status": "ok",
         "source": "Open-Meteo",
+        "alternatives": [],
         "place": {
             "id": 551487,
             "name": "Казань",
@@ -90,6 +92,9 @@ async def test_exact_weather_fields_and_units(weather_api):
             "country_code": "RU",
             "region": "Татарстан",
             "district": None,
+            "population": 1000,
+            "latitude": 55.79,
+            "longitude": 49.12,
         },
         "temperature_c": -7.3,
         "weather_code": 3,
@@ -219,10 +224,10 @@ async def test_malformed_or_oversized_http_body(weather_api, body):
 @pytest.mark.parametrize("statuses,attempts", [([503, 503], 2), ([429], 1), ([302], 1), ([400], 1)])
 async def test_reads_have_bounded_retries_and_no_redirects(weather_api, statuses, attempts):
     state, session = weather_api
-    state["geo_statuses"] = statuses
+    state["geo_statuses"] = list(statuses)
     with pytest.raises(ToolDataError) as exc:
         await Weather(session, retry_delay_seconds=0).for_city(WeatherQuery(city="Казань"))
-    assert exc.value.code == "weather_unavailable"
+    assert exc.value.code == ("weather_quota" if statuses == [429] else "weather_unavailable")
     assert [name for name, _ in state["requests"]] == ["geo"] * attempts
 
 

@@ -23,6 +23,7 @@ class Reply(BaseModel):
     language: str | None = None
     confirmation: UUID | None = None
     weather_choice: UUID | None = None
+    other_choice: UUID | None = None
     clarification: bool = False
     interrupted: bool = False
 
@@ -141,12 +142,15 @@ class Work:
                 reply.confirmation,
             )
         if reply.weather_choice:
-            return await self.db.fetchval(
-                """SELECT EXISTS (SELECT FROM weather_choices
-                   WHERE bot_id=$1 AND owner_id=$2 AND id=$3 AND expires_at>clock_timestamp())""",
+            choices = [x for x in (reply.weather_choice, reply.other_choice) if x]
+            count = await self.db.fetchval(
+                """SELECT count(*) FROM weather_choices
+                   WHERE bot_id=$1 AND owner_id=$2 AND id=ANY($3::uuid[])
+                     AND expires_at>clock_timestamp()""",
                 *actor,
-                reply.weather_choice,
+                choices,
             )
+            return count == len(choices)
         if reply.clarification:
             return await self.db.fetchval(
                 """SELECT EXISTS (SELECT FROM agent_clarifications

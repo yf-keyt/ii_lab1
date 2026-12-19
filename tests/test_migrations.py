@@ -62,7 +62,7 @@ async def test_adopt_lab1_v2_without_changing_users_or_history(database):
         async with repository.session(42) as user:
             assert await user.preferences() == Preferences("review", 1.0)
             assert await user.history() == [Turn("Код", "Пример")]
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 7
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 8
 
 
 async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(database, monkeypatch):
@@ -78,7 +78,7 @@ async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(data
         assert await pool.fetchval("SELECT to_regclass('schema_migrations')") is None
         assert await pool.fetchval("SELECT to_regclass('assistant_users')") is None
         await repository.initialize()
-        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 7
+        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 8
 
 
 async def test_unknown_legacy_version_and_invalid_ledger_refuse_startup(database):
@@ -137,7 +137,7 @@ async def test_upgrade_v3_preserves_timezone_and_existing_dialogue(database, mon
             """
         )
         await repository.initialize()
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 7
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 8
         assert await pool.fetchval("SELECT timezone FROM assistant_users WHERE user_id = 41") == (
             "Europe/Berlin"
         )
@@ -209,3 +209,26 @@ async def test_v6_preserves_history_and_detects_structural_drift(database, monke
                 finally:
                     await tx.rollback()
         assert await pool.fetchval(migrate.SCHEMA_CHECK)
+
+
+async def test_upgrade_v7_preserves_old_buttons_and_allows_two_cards(database, monkeypatch):
+    from app.agent_audit import RequestOwner, consume_weather_choice, save_weather_choice
+
+    settings, *_ = database
+    migrations = migrate._load_migrations()
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "_load_migrations", lambda: migrations[:7])
+            await repository.initialize()
+        await pool.execute("INSERT INTO assistant_users (user_id) VALUES (9)")
+        old = await pool.fetchval("""INSERT INTO weather_choices
+            VALUES(gen_random_uuid(),1,9,'Казань',ARRAY[1,2],now()+interval '1 minute')
+            RETURNING id""")
+        await repository.initialize()
+        owner = RequestOwner(1, 9, 10)
+        await save_weather_choice(pool, owner, "Омск", [3], labels=["город"], slot=1)
+        assert await consume_weather_choice(pool, owner, old, 2) == ("Казань", 2)
+        assert await pool.fetchval("SELECT slot FROM weather_choices") == 1
+        with pytest.raises(asyncpg.CheckViolationError):
+            await save_weather_choice(pool, owner, "Омск", [3], labels=[], slot=1)

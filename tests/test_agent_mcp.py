@@ -32,7 +32,8 @@ async def test_catalog_cache_expires_and_recovers_after_disconnect(monkeypatch, 
         await client.catalog()
     with pytest.raises(DiscoveryError):
         await client.catalog()
-    assert "Тестовый сбой соединения" in caplog.text
+    assert "Тестовый сбой соединения" not in caplog.text
+    assert "DiscoveryError" in caplog.text
     assert discovery.await_count == 2
     clock.now += 4
     assert [tool.name for tool in (await client.catalog()).tools] == [

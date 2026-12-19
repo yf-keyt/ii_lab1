@@ -27,6 +27,8 @@ class SecretFilter(logging.Filter):
 def configure_logging(settings: Settings) -> None:
     proxy = urlsplit(settings.telegram_proxy_url)
     handler = logging.StreamHandler()
+    # Library records can include chat IDs, request bodies and protocol payloads.
+    handler.addFilter(logging.Filter("app"))
     handler.addFilter(
         SecretFilter(
             [

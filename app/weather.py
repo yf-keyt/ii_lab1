@@ -25,13 +25,65 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 SOURCE = "Open-Meteo"
 MAX_BODY_BYTES = 262_144
 MAX_PLACES = 100
+POPULATION_RATIO = 5
+
+
+def _comparison(value: str | None) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е").split())
+
+
+CITY_ALIASES = {
+    alias: canonical
+    for canonical, aliases in {
+        "Санкт-Петербург": (
+            "спб",
+            "с.п.б.",
+            "с.п.б",
+            "с-пб",
+            "spb",
+            "питер",
+            "питере",
+            "питера",
+            "петербург",
+            "петербурге",
+            "петербурга",
+            "санкт петербург",
+            "санкт петербурге",
+            "санкт-петербург",
+            "санкт-петербурге",
+            "санкт-петербурга",
+            "ленинград",
+        ),
+        "Москва": ("мск", "москве", "москвы"),
+        "Екатеринбург": ("екб", "екат", "екатеринбурге"),
+        "Новосибирск": ("нск", "новосиб", "новосибе", "новосибирске"),
+        "Нижний Новгород": ("нн", "нижнем новгороде"),
+        "Ростов-на-Дону": ("рнд", "ростов на дону", "ростове-на-дону"),
+        "Краснодар": ("крд", "краснодаре"),
+        "Владивосток": ("владик", "владике", "владивостоке"),
+    }.items()
+    for alias in aliases
+}
+
+
+def canonical_city(value: str) -> str:
+    name, *parts = (part.strip() for part in value.split(","))
+    key = _comparison(name).replace("‑", "-").replace("‐", "-")
+    if not parts or _comparison(parts[0]) in {"россия", "ru", "рф", "russia"}:
+        name = CITY_ALIASES.get(key, name)
+        if parts and _comparison(parts[0]) in {"рф", "russia"}:
+            parts[0] = "RU"
+    return ", ".join([name, *parts])
 
 
 def _check_city_parts(value: str) -> str:
     parts = value.split(",")
     if len(parts) > 3 or any(not part.strip() for part in parts) or not value.isprintable():
         raise ValueError("Expected city[, country[, region]]")
-    return value
+    normalized = canonical_city(value)
+    if len(normalized) > 100:
+        raise ValueError("City too long")
+    return normalized
 
 
 class WeatherQuery(ToolModel):
@@ -42,19 +94,38 @@ class WeatherQuery(ToolModel):
     ]
 
 
-class PlaceSummary(ToolModel):
-    id: int = Field(gt=0)
-    name: str
-    country: str
-    country_code: str | None
-    region: str | None
-    district: str | None
+def _label(value: str) -> str:
+    if not value.isprintable():
+        raise ValueError("Invalid location label")
+    return " ".join(value.split())
 
-    def matches(self, city: str) -> bool:
-        name, *qualifiers = [_comparison(part) for part in city.split(",")]
+
+ProviderLabel = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+    AfterValidator(_label),
+]
+CountryCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
+Population = Annotated[int, Field(ge=0, le=10_000_000_000)]
+LocationID = Annotated[int, Field(gt=0, le=2**63 - 1)]
+
+
+class PlaceSummary(ToolModel):
+    id: LocationID
+    name: ProviderLabel
+    country: ProviderLabel
+    country_code: CountryCode | None
+    region: ProviderLabel | None
+    district: ProviderLabel | None
+    population: Population | None = None
+    latitude: FiniteFloat | None = Field(default=None, ge=-90, le=90)
+    longitude: FiniteFloat | None = Field(default=None, ge=-180, le=180)
+
+    def matches(self, city: str, *, partial: bool = False) -> bool:
+        name, *qualifiers = [_comparison(part) for part in canonical_city(city).split(",")]
         country, region = (qualifiers + ["", ""])[:2]
         return (
-            name == _comparison(self.name)
+            name_match(self.name, name) >= (1 if partial else 2)
             and (
                 not country
                 or country in {_comparison(self.country), _comparison(self.country_code)}
@@ -63,10 +134,30 @@ class PlaceSummary(ToolModel):
         )
 
 
+def name_parts(name: str) -> str:
+    return " ".join(re.split(r"[\s‐‑–—-]+", _comparison(name)))
+
+
+def name_match(name: str, query: str) -> int:
+    """Rank exact names before complete components of compound names."""
+    target = name_parts(query)
+    actual = name_parts(name)
+    if actual == target:
+        return 2
+    return int(bool(target) and f" {target} " in f" {actual} ")
+
+
+def automatic_choice(places: list[PlaceSummary], city: str) -> bool:
+    first, *others = places
+    runner_up = max((p.population or 0 for p in others if p.matches(city)), default=0)
+    return first.matches(city) and (first.population or 0) > POPULATION_RATIO * runner_up
+
+
 class WeatherCurrent(ToolModel):
     status: Literal["ok"] = "ok"
     source: Literal["Open-Meteo"] = SOURCE
     place: PlaceSummary
+    alternatives: list[PlaceSummary] = Field(default_factory=list, max_length=MAX_PLACES - 1)
     temperature_c: FiniteFloat
     weather_code: int = Field(ge=0, le=99)
     wind_speed: FiniteFloat = Field(ge=0)
@@ -83,21 +174,16 @@ class CityNotFound(ToolModel):
 class AmbiguousCity(ToolModel):
     status: Literal["ambiguous"] = "ambiguous"
     source: Literal["Open-Meteo"] = SOURCE
-    candidates: list[PlaceSummary] = Field(min_length=2, max_length=MAX_PLACES)
+    candidates: list[PlaceSummary] = Field(min_length=1, max_length=MAX_PLACES)
 
 
 class ProviderModel(BaseModel):
     model_config = ConfigDict(strict=True)
 
 
-ProviderLabel = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
-]
-CountryCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
-
-
 class Place(ProviderModel):
-    id: int = Field(gt=0)
+    id: LocationID
+    population: Population | None = None
     name: ProviderLabel
     country: ProviderLabel | None = None
     country_code: CountryCode | None = None
@@ -119,6 +205,9 @@ class Place(ProviderModel):
             country_code=self.country_code,
             region=self.admin1,
             district=self.admin3 or self.admin2,
+            latitude=self.latitude,
+            longitude=self.longitude,
+            population=self.population,
         )
 
 
@@ -150,10 +239,6 @@ class Forecast(ProviderModel):
     current_units: CurrentUnits
 
 
-def _comparison(value: str | None) -> str:
-    return " ".join(unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е").split())
-
-
 class Weather:
     def __init__(
         self,
@@ -175,6 +260,8 @@ class Weather:
                 ) as response:
                     if response.status == 200:
                         return await self._decode(response)
+                    if response.status == 429:
+                        raise ToolDataError("weather_quota")
                     if response.status not in {500, 502, 503, 504}:
                         raise ToolDataError("weather_unavailable")
                     failure = "weather_unavailable"
@@ -203,9 +290,7 @@ class Weather:
             raise ToolDataError("weather_invalid_response")
         return data
 
-    async def resolve(
-        self, query: WeatherQuery, *, selected_id: int | None = None
-    ) -> Place | CityNotFound | AmbiguousCity:
+    async def resolve(self, query: WeatherQuery, *, selected_id: int | None = None) -> list[Place]:
         city, *qualifiers = (part.strip() for part in query.city.split(","))
         country, region = (qualifiers + ["", ""])[:2]
         country_code = country.upper() if re.fullmatch(r"[a-zA-Z]{2}", country) else None
@@ -238,17 +323,10 @@ class Weather:
                 raise ToolDataError("weather_invalid_response")
             candidates[place.id] = place
 
-        exact = [
-            place for place in candidates.values() if _comparison(place.name) == _comparison(city)
-        ]
-        matches = exact or list(candidates.values())
+        matches = [p for p in candidates.values() if name_match(p.name, city)]
         if selected_id is not None:
-            return next((place for place in matches if place.id == selected_id), CityNotFound())
-        if not matches:
-            return CityNotFound()
-        if len(matches) > 1:
-            return AmbiguousCity(candidates=[place.summary() for place in matches])
-        return matches[0]
+            return [place for place in matches if place.id == selected_id]
+        return sorted(matches, key=lambda p: (-name_match(p.name, city), -(p.population or 0)))
 
     async def current(self, place: Place) -> WeatherCurrent:
         payload = await self._get_json(
@@ -283,7 +361,13 @@ class Weather:
     async def for_city(
         self, query: WeatherQuery, *, selected_id: int | None = None
     ) -> WeatherCurrent | CityNotFound | AmbiguousCity:
-        place = await self.resolve(query, selected_id=selected_id)
-        if isinstance(place, Place):
-            return await self.current(place)
-        return place
+        matches = await self.resolve(query, selected_id=selected_id)
+        if not matches:
+            return CityNotFound()
+        if selected_id is not None:
+            return await self.current(matches[0])
+        options = [place.summary() for place in matches]
+        if not automatic_choice(options, query.city):
+            return AmbiguousCity(candidates=options)
+        forecast = await self.current(matches[0])
+        return forecast.model_copy(update={"alternatives": options[1:]})

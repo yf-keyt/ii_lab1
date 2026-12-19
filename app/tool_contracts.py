@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 ErrorCode = Literal[
     "invalid_arguments",
     "unknown_tool",
+    "weather_quota",
     "weather_timeout",
     "weather_unavailable",
     "weather_invalid_response",
@@ -31,6 +32,7 @@ ErrorCode = Literal[
 ERROR_MESSAGES: dict[ErrorCode, str] = {
     "invalid_arguments": "Аргументы инструмента недопустимы.",
     "unknown_tool": "Инструмент не опубликован на сервере.",
+    "weather_quota": "Исчерпан лимит обращений к сервису погоды.",
     "weather_timeout": "Сервис погоды не ответил вовремя.",
     "weather_unavailable": "Сервис погоды сейчас недоступен.",
     "weather_invalid_response": "Сервис погоды вернул некорректные данные.",

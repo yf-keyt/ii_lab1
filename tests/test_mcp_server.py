@@ -119,6 +119,14 @@ async def test_weather_results_over_stdio(tmp_path, weather_api):
         )
         assert missing.structured_content["status"] == "not_found"
 
+        state["geo"]["results"] = [
+            dict(OTHER_KAZAN, name="Санкт-Петербург", population=None),
+            dict(OTHER_KAZAN, id=456, name="Санкт-Петербург", population=5000),
+        ]
+        candidate = await client.call_tool("get_weather", {"city": "Питер"})
+        assert candidate.structured_content["place"]["id"] == 456
+        assert candidate.structured_content["alternatives"][0]["population"] is None
+        assert state["requests"][-2][1]["name"] == "Санкт-Петербург"
         state["geo"]["results"] = []
         result = await client.call_tool("get_weather", {"city": "Казань"})
         assert not result.is_error
@@ -127,4 +135,4 @@ async def test_weather_results_over_stdio(tmp_path, weather_api):
         state["geo_statuses"] = [429]
         result = await client.call_tool("get_weather", {"city": "Казань"})
         assert result.is_error
-        assert result.structured_content["code"] == "weather_unavailable"
+        assert result.structured_content["code"] == "weather_quota"

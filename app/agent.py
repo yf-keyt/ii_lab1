@@ -8,7 +8,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from uuid import UUID
 
 from pydantic import Field, ValidationError
 
@@ -16,10 +15,20 @@ from app.agent_audit import (
     Decision,
     RequestOwner,
     consume_weather_choice,
+    copied_weather_choice,
+    lookup_weather_choice,
     save_decision,
     save_weather_choice,
 )
 from app.agent_mcp import AGENT_TOOLS, MAX_TOOL_CALLS, MCPTools, ReadCall
+from app.city_choices import (
+    COPY_PREFIX,
+    EXPIRED,
+    WeatherSelection,
+    audit_place,
+    option_labels,
+    place_label,
+)
 from app.clarifications import RoutingState, ask_again, forget, routing_state
 from app.context import InputTooLong, build_context, field_cost, message_cost
 from app.dialogue import Dialogue
@@ -33,7 +42,7 @@ from app.llm import (
 )
 from app.mcp_client import DiscoveryError
 from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
-from app.prompts import PROMPTS
+from app.prompts import PROMPTS, contains_instruction
 from app.reminder_time import ReminderText, zone_for
 from app.reminders import Proposal, ReminderActions
 from app.request_time import checked_time, mentions_time, relative_days, time_evidence
@@ -49,7 +58,7 @@ from app.routing import (
 from app.schedule import DailySchedule, ScheduleQuery
 from app.storage import UserSession
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
-from app.weather import AmbiguousCity, CityNotFound, WeatherCurrent, WeatherQuery
+from app.weather import AmbiguousCity, CityNotFound, WeatherCurrent, WeatherQuery, automatic_choice
 
 ROUTING_RULES = """
 Погода и расписание требуют вызова соответствующего инструмента. Для напоминания
@@ -67,7 +76,7 @@ SUMMARY_PROMPT = (
     '{"order":"original"} или {"order":"reverse"}. Не вызывай инструменты.'
 )
 MAX_RESULT_CONTEXT = 2400
-SELECTABLE_LOCATIONS = 8
+
 SUBJECT_QUESTION = "О чём напомнить?"
 
 
@@ -99,17 +108,12 @@ class ReminderCandidate(ToolModel):
 
 
 @dataclass(frozen=True)
-class WeatherSelection:
-    id: UUID
-    labels: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class AgentReply:
     text: str
     decision: Decision
     proposal: Proposal | None = None
     selection: WeatherSelection | None = None
+    other_selection: WeatherSelection | None = None
     markdown: bool = False
     truncated: bool = False
     source: str | None = None
@@ -132,7 +136,7 @@ def _safe_content(value: str, system_prompt: str) -> str:
     if (
         not value.strip()
         or "\x00" in value
-        or any(prompt in value for prompt in (*PROMPTS.values(), ROUTING_RULES, system_prompt))
+        or contains_instruction(value, ROUTING_RULES, system_prompt, RECOVERY_PROMPT)
     ):
         raise LLMError("invalid")
     try:
@@ -155,16 +159,10 @@ def _draft_time(proposed: str, user_text: str) -> str:
     return proposed
 
 
-def _place_label(place) -> str:
-    return ", ".join(
-        part for part in (place.name, place.country, place.region, place.district) if part
-    )
-
-
 def _facts(value: ToolModel) -> str:
     if isinstance(value, WeatherCurrent):
         return (
-            f"{_place_label(value.place)}. Температура {value.temperature_c:g} °C, "
+            f"{place_label(value.place)}. Температура {value.temperature_c:g} °C, "
             f"код погоды {value.weather_code}, ветер {value.wind_speed:g} {value.wind_unit}.\n"
             f"Время данных: {value.observed_at:%Y-%m-%d %H:%M} {value.timezone}. "
             f"Источник: {value.source}."
@@ -181,7 +179,7 @@ def _facts(value: ToolModel) -> str:
             lines.append("Занятий нет.")
         return "\n".join([*lines, f"Источник: {value.source}."])
     if isinstance(value, AmbiguousCity):
-        return "Найдено несколько одноимённых городов. Выберите вариант или уточните регион."
+        return "Возможно, вы имели в виду один из этих вариантов. Выберите место."
     raise ValueError("Unsupported tool result")
 
 
@@ -212,6 +210,17 @@ class Agent:
                     source=text,
                     language=language,
                 )
+            elif text.strip().startswith(COPY_PREFIX):
+                pick = await copied_weather_choice(
+                    session.connection, owner, text.strip()[len(COPY_PREFIX) :]
+                )
+                reply = (
+                    await self._selected(session, owner, pick["id"], pick["position"])
+                    if pick
+                    else None
+                )
+                if reply is None:
+                    reply = AgentReply(EXPIRED, _reason("choice_expired"))
             else:
                 reply = await self._route(session, owner, text, started, preferences.temperature)
         except ToolDataError as exc:
@@ -354,6 +363,9 @@ class Agent:
             requests = tuple(self._read_call(call) for call in calls)
         except ValidationError:
             return AgentReply(ERROR_MESSAGES["invalid_arguments"], _reason("invalid_arguments"))
+        calls = tuple(
+            replace(c, arguments=req.arguments) for c, req in zip(calls, requests, strict=True)
+        )
         dates = list(dict.fromkeys(relative_days(request, school_day)))
         schedule_count = sum(r.name == "get_schedule" for r in requests)
         if dates and schedule_count and services == {"get_schedule"}:
@@ -505,6 +517,24 @@ class Agent:
                     )
                     if not same_place or value.observed_at.utcoffset() != timedelta(0):
                         raise ToolDataError("mcp_invalid_result")
+                if isinstance(value, (WeatherCurrent, AmbiguousCity)):
+                    city = request.arguments["city"]
+                    candidates = (
+                        [value.place, *value.alternatives]
+                        if isinstance(value, WeatherCurrent)
+                        else value.candidates
+                    )
+                    if len({c.id for c in candidates}) != len(candidates) or any(
+                        not c.matches(city, partial=True) for c in candidates
+                    ):
+                        raise ToolDataError("mcp_invalid_result")
+                    if request.selected_place is not None:
+                        if not isinstance(value, WeatherCurrent) or value.alternatives:
+                            raise ToolDataError("mcp_invalid_result")
+                    elif isinstance(value, WeatherCurrent) and not automatic_choice(
+                        candidates, city
+                    ):
+                        raise ToolDataError("mcp_invalid_result")
                 models.append(value)
         except (ValidationError, ValueError, TypeError, ToolDataError) as exc:
             code = exc.code if isinstance(exc, ToolDataError) else "mcp_invalid_result"
@@ -520,31 +550,69 @@ class Agent:
                 ),
             )
 
-        options = None
+        groups = []
         paragraphs = []
-        failure_codes = []
+        arguments = []
+        failures = []
+        ambiguous = False
         for request, value in zip(requests, models, strict=True):
             if isinstance(value, ToolFailure):
-                failure_codes.append(value.code)
+                failures.append(value.code)
                 paragraphs.append(ERROR_MESSAGES[value.code])
             else:
                 paragraphs.append(_facts(value))
-            if isinstance(value, AmbiguousCity) and options is None:
-                candidates = value.candidates[:SELECTABLE_LOCATIONS]
-                identifier = await save_weather_choice(
-                    session.connection, owner, request.arguments["city"], [p.id for p in candidates]
+            if isinstance(value, CityNotFound):
+                failures.append("city_not_found")
+            if isinstance(value, WeatherCurrent):
+                arguments.append(audit_place(value.place))
+                if value.alternatives:
+                    groups.append((request.arguments["city"], [value.place, *value.alternatives]))
+                    paragraphs[-1] += "\nВозможно, вы имели в виду другой город. Ниже все варианты."
+            elif isinstance(value, AmbiguousCity):
+                ambiguous = True
+                groups.append((request.arguments["city"], value.candidates))
+                arguments.append(
+                    audit_place(value.candidates[0], name_only=True)
+                    if len({p.name for p in value.candidates}) == 1
+                    else "выбор города"
                 )
-                options = WeatherSelection(identifier, tuple(_place_label(p) for p in candidates))
+            elif request.name == "get_schedule":
+                arguments.append(f"дата {request.arguments['date']}")
+            else:
+                arguments.append("город")
 
-        if calls and not failure_codes:
+        if calls and not failures:
             paragraphs = await self._arrange_facts(calls, models, paragraphs, temperature)
-        rendered = "\n\n".join(paragraphs)
-        outcome = "clarify" if options else "failed" if failure_codes else "ok"
-        reason = "ambiguous_city" if options else failure_codes[0] if failure_codes else "facts"
+        selections = []
+        if groups:
+            async with session.connection.transaction():
+                await session.connection.execute(
+                    "DELETE FROM weather_choices WHERE bot_id=$1 AND owner_id=$2",
+                    owner.bot,
+                    owner.user,
+                )
+                for slot, (city, places) in enumerate(groups):
+                    labels = option_labels(places)
+                    identifier = await save_weather_choice(
+                        session.connection,
+                        owner,
+                        city,
+                        [p.id for p in places],
+                        labels=labels,
+                        slot=slot,
+                    )
+                    selections.append(WeatherSelection(identifier, labels))
+        if failures:
+            outcome, reason = "failed", failures[0]
+        elif ambiguous:
+            outcome, reason = "clarify", "ambiguous_city"
+        else:
+            outcome, reason = "ok", "matched_city" if groups else "facts"
         return AgentReply(
-            rendered,
-            Decision("read", names, summary, "passed", outcome, reason),
-            selection=options,
+            "\n\n".join(paragraphs),
+            Decision("read", names, "; ".join(arguments), "passed", outcome, reason),
+            selection=selections[0] if selections else None,
+            other_selection=selections[1] if len(selections) > 1 else None,
             source=text if outcome == "ok" and text else None,
         )
 
@@ -589,16 +657,26 @@ class Agent:
             pass
         return paragraphs
 
-    async def select_weather(self, session, owner, identifier, index) -> AgentReply | None:
-        chosen = await consume_weather_choice(session.connection, owner, identifier, index)
-        if chosen is None:
+    async def _selected(self, session, owner, identifier, index):
+        # The repository owns a per-user session lock across the read and consume.
+        chosen = await lookup_weather_choice(session.connection, owner, identifier, index)
+        if not chosen:
             return None
-        city, location_id = chosen
+        call = ReadCall("get_weather", {"city": chosen["city"]}, chosen["location"])
+        reply = await self._read(session, owner, "", (call,), (), 0.3)
+        if reply.decision.outcome == "ok":
+            if not await consume_weather_choice(session.connection, owner, identifier, index):
+                return None
+        return reply
+
+    async def select_weather(self, session, owner, identifier, index) -> AgentReply | None:
         now, timer = self.clock(), time.monotonic()
-        reply = await self._read(
-            session, owner, "", (ReadCall("get_weather", {"city": city}, location_id),), (), 0.3
-        )
+        reply = await self._selected(session, owner, identifier, index)
         await save_decision(
-            session.connection, owner, now, int((time.monotonic() - timer) * 1000), reply.decision
+            session.connection,
+            owner,
+            now,
+            int((time.monotonic() - timer) * 1000),
+            reply.decision if reply else _reason("choice_expired"),
         )
         return reply

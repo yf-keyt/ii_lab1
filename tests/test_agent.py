@@ -57,6 +57,7 @@ def weather():
             "source": "Open-Meteo",
             "place": {
                 "id": 321,
+                "population": 1000,
                 "name": "Казань",
                 "country": "Россия",
                 "country_code": "RU",

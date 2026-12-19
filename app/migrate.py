@@ -16,6 +16,7 @@ MIGRATION_FILES = (
     "005_agent_audit.sql",
     "006_clarifications.sql",
     "007_delivery.sql",
+    "008_city_choices.sql",
 )
 
 # Static schema contract shared by startup and readiness. A '?' denotes a nullable column.
@@ -39,7 +40,9 @@ WITH required(tbl,kind,names) AS (VALUES
     ('reminders','text','text timezone'),
     ('reminders','timestamptz','remind_at'),
     ('weather_choices','uuid','id'),
-    ('weather_choices','bigint','bot_id owner_id'),
+    ('weather_choices','bigint','bot_id owner_id update_id?'),
+    ('weather_choices','smallint','slot'),
+    ('weather_choices','text[]','labels?'),
     ('weather_choices','bigint[]','location_ids'),
     ('weather_choices','text','city'),
     ('weather_choices','timestamptz','expires_at'),
@@ -55,7 +58,7 @@ WITH required(tbl,kind,names) AS (VALUES
     ('delivery_jobs','timestamptz','due created')
 )
 SELECT (SELECT array_agg(version ORDER BY version) FROM schema_migrations)
-    = ARRAY[1,2,3,4,5,6,7]
+    = ARRAY[1,2,3,4,5,6,7,8]
 AND NOT EXISTS (
     SELECT FROM required CROSS JOIN LATERAL unnest(string_to_array(names,' ')) AS cols(col)
     WHERE NOT EXISTS (
@@ -74,6 +77,7 @@ AND EXISTS (
 AND to_regprocedure('public.consume_reminder(uuid,text,text,timestamptz)') IS NOT NULL
 AND NOT EXISTS (
     SELECT FROM (VALUES
+       ('weather_choices'::regclass,'UNIQUE (bot_id, owner_id, slot)'),
        ('delivery_jobs'::regclass,'UNIQUE (bot_id, update_id)'),
        ('assistant_users'::regclass,'PRIMARY KEY (user_id)'),
        ('reminders'::regclass,'UNIQUE (action_id)'),

@@ -89,6 +89,14 @@ def create_reminder_router(
         owner = RequestOwner(message.bot.id, message.from_user.id, event_update.update_id)
         requested_at, separator, text = (command.args or "").partition("|")
         if not separator:
+            await record(
+                owner,
+                started,
+                timer,
+                Decision(
+                    "refused", verification="failed", outcome="rejected", reason="remind_format"
+                ),
+            )
             return Reply.text("Формат: /remind YYYY-MM-DDTHH:MM | текст напоминания")
         try:
             proposal = await actions.prepare(

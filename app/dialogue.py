@@ -1,7 +1,7 @@
 from app.config import Settings
 from app.context import build_context, estimate_tokens
-from app.llm import Completion, LLMClient
-from app.prompts import PROMPTS
+from app.llm import Completion, LLMClient, LLMError
+from app.prompts import PROMPTS, contains_instruction
 from app.storage import UserSession
 from app.translation import decode_translation
 
@@ -34,4 +34,6 @@ class Dialogue:
             answer, language = decode_translation(result)
         else:
             answer = await self.client.complete(messages, preferences.temperature)
+        if contains_instruction(answer.text):
+            raise LLMError("invalid")
         return answer, language

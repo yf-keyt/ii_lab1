@@ -35,7 +35,8 @@ TOOLS = (
     types.Tool(
         name="get_weather",
         description=(
-            "Текущая погода Open-Meteo. Город можно уточнить страной и регионом через запятую."
+            "Текущая погода Open-Meteo. Город в именительном падеже. "
+            "Не дополняй название. Страна и регион через запятую, только если указаны."
         ),
         inputSchema=WeatherQuery.model_json_schema(),
         outputSchema={"type": "object", **WEATHER_OUTPUT.json_schema()},
