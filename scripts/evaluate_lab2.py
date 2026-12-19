@@ -35,6 +35,38 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+def source_fingerprint(root):
+    """Include the MCP schemas and the evaluator, as well as the agent."""
+    digest = hashlib.sha256()
+    files = [
+        *root.glob("app/**/*.py"),
+        *root.glob("app/**/*.sql"),
+        root / "scripts/evaluate_lab2.py",
+        root / "constraints.txt",
+        root / "requirements.txt",
+    ]
+    for path in sorted(files):
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def begin_attempt(artifact, name, output):
+    in_flight = artifact.setdefault("in_flight", {})
+    if name in in_flight:
+        artifact.setdefault("interrupted_attempts", {}).setdefault(name, []).append(in_flight[name])
+    attempt = {"requests_started": 0}
+    in_flight[name] = attempt
+    write_json(output, artifact)
+    return attempt
+
+
+def record_request(attempt, artifact, output):
+    attempt["requests_started"] += 1
+    write_json(output, artifact)
+
+
 class EvaluationBoundaries:
     def __init__(self, catalog, now, zone):
         self.tool_catalog = catalog
@@ -100,10 +132,11 @@ class EvaluationSession:
 
 
 class EvaluatedClient(LLMClient):
-    def __init__(self, settings, session, limit, next_call):
+    def __init__(self, settings, session, limit, next_call, on_request):
         super().__init__(settings, session)
         self.limit = limit
         self.next_call = next_call
+        self.on_request = on_request
         self.proposals = []
         self.usage = []
 
@@ -111,6 +144,7 @@ class EvaluatedClient(LLMClient):
         async with self.limit:
             await asyncio.sleep(max(0, self.next_call[0] - time.monotonic()))
             self.next_call[0] = time.monotonic() + 3.25
+        self.on_request()
         response = await super().complete_with_tools(
             messages, temperature, tools, force_tool=force_tool
         )
@@ -134,9 +168,15 @@ async def run(args):
     metadata = {
         "dataset_sha256": hashlib.sha256(raw).hexdigest(),
         "agent_sha256": hashlib.sha256((ROOT / "app/agent.py").read_bytes()).hexdigest(),
+        "source_sha256": source_fingerprint(ROOT),
+        "provider": "OpenRouter",
         "model": settings.llm_model,
         "max_output_tokens": settings.llm_max_output_tokens,
         "reasoning_effort": settings.llm_reasoning_effort,
+        "timeout_seconds": settings.llm_timeout,
+        "history_max_tokens": settings.history_max_tokens,
+        "history_max_messages": settings.history_max_messages,
+        "schedule_timezone": settings.schedule_timezone,
         "temperature": 0.3,
         **dataset["evaluation_context"],
     }
@@ -165,7 +205,14 @@ async def run(args):
                 return
             async with semaphore:
                 boundary = EvaluationBoundaries(catalog, now, zone)
-                llm = EvaluatedClient(settings, http, limiter, next_call)
+                attempt = begin_attempt(artifact, name, output)
+                llm = EvaluatedClient(
+                    settings,
+                    http,
+                    limiter,
+                    next_call,
+                    lambda: record_request(attempt, artifact, output),
+                )
                 agent = Agent(Dialogue(llm, settings), boundary, boundary, clock=lambda: now)
                 started = time.monotonic()
                 error = None
@@ -196,6 +243,7 @@ async def run(args):
                     "provider_error": error,
                     "proposed_calls": llm.proposals,
                     "duration_seconds": round(time.monotonic() - started, 3),
+                    "requests_started": attempt["requests_started"],
                     "usage": llm.usage,
                 }
                 if prior:
@@ -204,6 +252,7 @@ async def run(args):
                         {key: value for key, value in prior.items() if key != "previous_attempts"},
                     ]
                 artifact["cases"][name] = row
+                del artifact["in_flight"][name]
                 write_json(output, artifact)
                 print(name, action, reason, row["arguments_correct"], flush=True)
 

@@ -302,3 +302,23 @@ def test_city_matching_includes_disambiguation():
     assert place.matches("Казань, Россия")
     assert not place.matches("Казань, GE")
     assert not place.matches("Казань, RU, Кировская область")
+
+
+async def test_weather_routing_preserves_explicit_qualifiers(harness):
+    from test_agent import result
+
+    agent, session = harness
+    model = agent.dialogue.client.complete_with_tools
+    city = "Валенсия, Испания, Валенсия"
+    model.return_value = calls(ToolCall("w", "get_weather", {"city": city}))
+    agent.mcp.read.return_value = (result({"status": "not_found", "source": "Open-Meteo"}),)
+    query = "Какая погода в Валенсии, Испания, Валенсия?"
+    await agent.respond(session, OWNER, query)
+    messages = model.await_args.args[0]
+    assert messages[-1]["content"] == query
+    offered = model.await_args.args[2]
+    weather_tool = next(tool for tool in offered if tool.name == "get_weather")
+    assert "Страну и регион включай только из запроса" in weather_tool.description
+    assert "'Валенсия' → 'Валенсия'" in weather_tool.description
+    assert "'Валенсия, Испания' → 'Валенсия, Испания'" in weather_tool.description
+    assert agent.mcp.read.await_args.args[0][0].arguments == {"city": city}

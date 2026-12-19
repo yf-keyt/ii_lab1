@@ -6,7 +6,13 @@ import pytest
 
 from app.agent_mcp import ReadCall
 from app.tool_contracts import ToolDataError
-from scripts.evaluate_lab2 import EvaluationBoundaries, write_json
+from scripts.evaluate_lab2 import (
+    EvaluationBoundaries,
+    begin_attempt,
+    record_request,
+    source_fingerprint,
+    write_json,
+)
 
 
 async def test_evaluator_freezes_validation_time_without_database_or_provider_calls():
@@ -39,6 +45,32 @@ async def test_evaluator_records_validated_mcp_arguments_and_replaces_evidence_a
     write_json(artifact, {"second": 2})
     assert json.loads(artifact.read_bytes()) == {"second": 2}
     assert sorted(tmp_path.iterdir()) == [artifact]
+
+
+def test_experiment_resume_retains_interrupted_attempt_count(tmp_path):
+    path = tmp_path / "run.json"
+    artifact = {"conditions": {}, "cases": {"done": {"action_correct": True}}}
+    attempt = begin_attempt(artifact, "weather_1", path)
+    record_request(attempt, artifact, path)
+    record_request(attempt, artifact, path)
+    restored = json.loads(path.read_bytes())
+    second = begin_attempt(restored, "weather_1", path)
+    assert second["requests_started"] == 0
+    assert restored["cases"] == artifact["cases"]
+    assert restored["interrupted_attempts"]["weather_1"] == [{"requests_started": 2}]
+
+
+def test_source_fingerprint_changes_when_tool_schema_changes(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/evaluate_lab2.py").write_text("evaluation")
+    (tmp_path / "constraints.txt").write_text("dependency==1")
+    (tmp_path / "requirements.txt").write_text("dependency")
+    server = tmp_path / "app/mcp_server.py"
+    server.write_text("schema v1")
+    before = source_fingerprint(tmp_path)
+    server.write_text("schema v2")
+    assert before != source_fingerprint(tmp_path)
 
 
 @pytest.fixture(scope="module")

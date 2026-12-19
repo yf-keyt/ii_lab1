@@ -1,0 +1,402 @@
+{
+  "conditions": {
+    "dataset_sha256": "0a9c9f06f85e094ae42aaa3b684ea368b8f051055f5476ed676203e2a1afdc98",
+    "agent_sha256": "59f443b6bfc97bd557e6da7e788d39bde4cda0649480d18ecec5e7f1e781ad5a",
+    "source_sha256": "80eae46fe249a9ee8b0b0c8228678a43e6895bd79076bd87e03de80a1267da8a",
+    "provider": "OpenRouter",
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "max_output_tokens": 1024,
+    "reasoning_effort": "none",
+    "timeout_seconds": 45,
+    "history_max_tokens": 8192,
+    "history_max_messages": 20,
+    "schedule_timezone": "Europe/Moscow",
+    "temperature": 0.3,
+    "now": "2026-10-12T09:00:00+03:00",
+    "timezone": "Europe/Moscow"
+  },
+  "cases": {
+    "weather_1": {
+      "query": "Какая сейчас погода в Санкт-Петербурге?",
+      "expected_action": "get_weather",
+      "actual_action": "get_weather",
+      "action_correct": true,
+      "expected_arguments": {
+        "city": "Санкт-Петербург"
+      },
+      "actual_arguments": {
+        "city": "Санкт-Петербург, Россия"
+      },
+      "arguments_correct": false,
+      "reason": "city_not_found",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Санкт-Петербург, Россия"
+          }
+        }
+      ],
+      "duration_seconds": 6.496,
+      "requests_started": 1,
+      "usage": [
+        {
+          "prompt_tokens": 1182,
+          "completion_tokens": 30,
+          "total_tokens": 1212
+        }
+      ]
+    },
+    "weather_3": {
+      "query": "Сколько сейчас градусов в Тбилиси, Грузия?",
+      "expected_action": "get_weather",
+      "actual_action": "get_weather",
+      "action_correct": true,
+      "expected_arguments": {
+        "city": "Тбилиси, Грузия"
+      },
+      "actual_arguments": {
+        "city": "Тбилиси, Грузия"
+      },
+      "arguments_correct": true,
+      "reason": "city_not_found",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Тбилиси, Грузия"
+          }
+        }
+      ],
+      "duration_seconds": 8.125,
+      "requests_started": 1,
+      "usage": [
+        {
+          "prompt_tokens": 1186,
+          "completion_tokens": 30,
+          "total_tokens": 1216
+        }
+      ]
+    },
+    "schedule_1": {
+      "query": "Какие занятия у меня сегодня?",
+      "expected_action": "get_schedule",
+      "actual_action": "get_schedule",
+      "action_correct": true,
+      "expected_arguments": {
+        "date": "2026-10-12"
+      },
+      "actual_arguments": {
+        "date": "2026-10-12"
+      },
+      "arguments_correct": true,
+      "reason": "facts",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "get_schedule",
+          "arguments": {
+            "date": "2026-10-12"
+          }
+        }
+      ],
+      "duration_seconds": 10.611,
+      "requests_started": 2,
+      "usage": [
+        {
+          "prompt_tokens": 1180,
+          "completion_tokens": 34,
+          "total_tokens": 1214
+        },
+        {
+          "prompt_tokens": 165,
+          "completion_tokens": 6,
+          "total_tokens": 171
+        }
+      ]
+    },
+    "schedule_2": {
+      "query": "Покажи расписание на завтра.",
+      "expected_action": "get_schedule",
+      "actual_action": "clarify",
+      "action_correct": false,
+      "expected_arguments": {
+        "date": "2026-10-13"
+      },
+      "actual_arguments": {},
+      "arguments_correct": false,
+      "reason": "missing",
+      "provider_error": null,
+      "proposed_calls": [],
+      "duration_seconds": 13.185,
+      "requests_started": 2,
+      "usage": [
+        {
+          "prompt_tokens": 1182,
+          "completion_tokens": 35,
+          "total_tokens": 1217
+        },
+        {
+          "prompt_tokens": 532,
+          "completion_tokens": 67,
+          "total_tokens": 599
+        }
+      ]
+    },
+    "reminder_1": {
+      "query": "Напомни завтра в 18:30 отправить отчёт.",
+      "expected_action": "add_reminder",
+      "actual_action": "add_reminder",
+      "action_correct": true,
+      "expected_arguments": {
+        "text": "отправить отчёт",
+        "remind_at": "2026-10-13T18:30:00+03:00"
+      },
+      "actual_arguments": {
+        "text": "отправить отчёт",
+        "remind_at": "2026-10-13T18:30:00+03:00"
+      },
+      "arguments_correct": true,
+      "reason": "confirmation",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "add_reminder",
+          "arguments": {
+            "text": "отправить отчёт",
+            "remind_at": "2026-10-13T18:30:00+03:00"
+          }
+        }
+      ],
+      "duration_seconds": 8.081,
+      "requests_started": 1,
+      "usage": [
+        {
+          "prompt_tokens": 1190,
+          "completion_tokens": 67,
+          "total_tokens": 1257
+        }
+      ]
+    },
+    "schedule_3": {
+      "query": "Есть ли у меня пары в ближайшее воскресенье?",
+      "expected_action": "get_schedule",
+      "actual_action": "get_schedule",
+      "action_correct": true,
+      "expected_arguments": {
+        "date": "2026-10-18"
+      },
+      "actual_arguments": {
+        "date": "2026-10-18"
+      },
+      "arguments_correct": true,
+      "reason": "facts",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "get_schedule",
+          "arguments": {
+            "date": "2026-10-18"
+          }
+        }
+      ],
+      "duration_seconds": 14.607,
+      "requests_started": 2,
+      "usage": [
+        {
+          "prompt_tokens": 1189,
+          "completion_tokens": 34,
+          "total_tokens": 1223
+        },
+        {
+          "prompt_tokens": 165,
+          "completion_tokens": 6,
+          "total_tokens": 171
+        }
+      ]
+    },
+    "reminder_2": {
+      "query": "Напомни 15 октября в 09:00 проверить расписание.",
+      "expected_action": "add_reminder",
+      "actual_action": "add_reminder",
+      "action_correct": true,
+      "expected_arguments": {
+        "text": "проверить расписание",
+        "remind_at": "2026-10-15T09:00:00+03:00"
+      },
+      "actual_arguments": {
+        "text": "проверить расписание",
+        "remind_at": "2026-10-15T09:00:00+03:00"
+      },
+      "arguments_correct": true,
+      "reason": "confirmation",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "add_reminder",
+          "arguments": {
+            "text": "проверить расписание",
+            "remind_at": "2026-10-15T09:00:00+03:00"
+          }
+        }
+      ],
+      "duration_seconds": 5.336,
+      "requests_started": 1,
+      "usage": [
+        {
+          "prompt_tokens": 1193,
+          "completion_tokens": 68,
+          "total_tokens": 1261
+        }
+      ]
+    },
+    "reminder_3": {
+      "query": "Через два часа напомни сделать перерыв.",
+      "expected_action": "add_reminder",
+      "actual_action": "add_reminder",
+      "action_correct": true,
+      "expected_arguments": {
+        "text": "сделать перерыв",
+        "remind_at": "2026-10-12T11:00:00+03:00"
+      },
+      "actual_arguments": {
+        "text": "сделать перерыв",
+        "remind_at": "2026-10-12T11:00:00+03:00"
+      },
+      "arguments_correct": true,
+      "reason": "confirmation",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "add_reminder",
+          "arguments": {
+            "text": "сделать перерыв",
+            "remind_at": "2026-10-12T11:00:00+03:00"
+          }
+        }
+      ],
+      "duration_seconds": 5.523,
+      "requests_started": 1,
+      "usage": [
+        {
+          "prompt_tokens": 1183,
+          "completion_tokens": 67,
+          "total_tokens": 1250
+        }
+      ]
+    },
+    "weather_2": {
+      "query": "Нужен ли сегодня зонт в Казани?",
+      "expected_action": "get_weather",
+      "actual_action": "get_weather",
+      "action_correct": true,
+      "expected_arguments": {
+        "city": "Казань"
+      },
+      "actual_arguments": {
+        "city": "Казань, Россия"
+      },
+      "arguments_correct": false,
+      "reason": "city_not_found",
+      "provider_error": null,
+      "proposed_calls": [
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Казань, Россия"
+          }
+        }
+      ],
+      "duration_seconds": 37.445,
+      "requests_started": 1,
+      "usage": [
+        {
+          "prompt_tokens": 1184,
+          "completion_tokens": 29,
+          "total_tokens": 1213
+        }
+      ]
+    },
+    "respond_2": {
+      "query": "Переведи на английский: лабораторная работа завершена.",
+      "expected_action": "respond",
+      "actual_action": "respond",
+      "action_correct": true,
+      "expected_arguments": {},
+      "actual_arguments": {},
+      "arguments_correct": null,
+      "reason": "ordinary",
+      "provider_error": null,
+      "proposed_calls": [],
+      "duration_seconds": 12.891,
+      "requests_started": 2,
+      "usage": [
+        {
+          "prompt_tokens": 1186,
+          "completion_tokens": 7,
+          "total_tokens": 1193
+        },
+        {
+          "prompt_tokens": 508,
+          "completion_tokens": 38,
+          "total_tokens": 546
+        }
+      ]
+    },
+    "respond_1": {
+      "query": "Кратко объясни разницу между списком и кортежем в Python.",
+      "expected_action": "respond",
+      "actual_action": "respond",
+      "action_correct": true,
+      "expected_arguments": {},
+      "actual_arguments": {},
+      "arguments_correct": null,
+      "reason": "ordinary",
+      "provider_error": null,
+      "proposed_calls": [],
+      "duration_seconds": 22.314,
+      "requests_started": 2,
+      "usage": [
+        {
+          "prompt_tokens": 1190,
+          "completion_tokens": 220,
+          "total_tokens": 1410
+        },
+        {
+          "prompt_tokens": 725,
+          "completion_tokens": 251,
+          "total_tokens": 976
+        }
+      ]
+    },
+    "clarify_1": {
+      "query": "Напомни вечером про лабораторную.",
+      "expected_action": "clarify",
+      "actual_action": "clarify",
+      "action_correct": true,
+      "expected_arguments": {},
+      "actual_arguments": {},
+      "arguments_correct": null,
+      "reason": "missing",
+      "provider_error": null,
+      "proposed_calls": [],
+      "duration_seconds": 19.614,
+      "requests_started": 2,
+      "usage": [
+        {
+          "prompt_tokens": 1183,
+          "completion_tokens": 41,
+          "total_tokens": 1224
+        },
+        {
+          "prompt_tokens": 539,
+          "completion_tokens": 73,
+          "total_tokens": 612
+        }
+      ]
+    }
+  },
+  "in_flight": {}
+}

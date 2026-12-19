@@ -36,7 +36,9 @@ TOOLS = (
         name="get_weather",
         description=(
             "Текущая погода Open-Meteo. Город в именительном падеже. "
-            "Не дополняй название. Страна и регион через запятую, только если указаны."
+            "Страну и регион включай только из запроса, даже если они очевидны. "
+            "Примеры city: 'Валенсия' → 'Валенсия'; "
+            "'Валенсия, Испания' → 'Валенсия, Испания'."
         ),
         inputSchema=WeatherQuery.model_json_schema(),
         outputSchema={"type": "object", **WEATHER_OUTPUT.json_schema()},
@@ -44,7 +46,7 @@ TOOLS = (
     ),
     types.Tool(
         name="get_schedule",
-        description="Расписание занятий на указанную дату YYYY-MM-DD.",
+        description="Расписание на дату YYYY-MM-DD; сегодня и завтра считай от даты группы.",
         inputSchema=ScheduleQuery.model_json_schema(),
         outputSchema={"type": "object", **SCHEDULE_OUTPUT.json_schema()},
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),

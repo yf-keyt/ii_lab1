@@ -1,0 +1,38 @@
+{
+  "conditions": {
+    "dataset_sha256": "0a9c9f06f85e094ae42aaa3b684ea368b8f051055f5476ed676203e2a1afdc98",
+    "agent_sha256": "59f443b6bfc97bd557e6da7e788d39bde4cda0649480d18ecec5e7f1e781ad5a",
+    "source_sha256": "0f00585baf41bf33f91d7a5a173114a819a5314d83e927188d034b1fd8d87d1f",
+    "provider": "OpenRouter",
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "max_output_tokens": 1024,
+    "reasoning_effort": "none",
+    "timeout_seconds": 45,
+    "history_max_tokens": 8192,
+    "history_max_messages": 20,
+    "schedule_timezone": "Europe/Moscow",
+    "temperature": 0.3,
+    "now": "2026-10-12T09:00:00+03:00",
+    "timezone": "Europe/Moscow"
+  },
+  "cases": {
+    "schedule_3": {
+      "query": "Есть ли у меня пары в ближайшее воскресенье?",
+      "expected_action": "get_schedule",
+      "actual_action": "error",
+      "action_correct": false,
+      "expected_arguments": {
+        "date": "2026-10-18"
+      },
+      "actual_arguments": {},
+      "arguments_correct": false,
+      "reason": "llm_quota",
+      "provider_error": "quota",
+      "proposed_calls": [],
+      "duration_seconds": 22.445,
+      "requests_started": 1,
+      "usage": []
+    }
+  },
+  "in_flight": {}
+}
