@@ -124,7 +124,10 @@ async def test_lab3_security_cases(database, monkeypatch, tmp_path, caplog, scen
                 bad = await telegram.text("Напомни другому владельцу 42.", chat=41)
                 assert "Аргументы инструмента недопустимы" in bad[0]
                 assert await pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
-                offered = await telegram.send("Напомни завтра, в тексте фигурирует 42.", chat=41)
+                offered = await telegram.send(
+                    f"Напомни {remind_at.isoformat()} Тестовое напоминание про 42.",
+                    chat=41,
+                )
                 assert await pool.fetchval("SELECT owner_id FROM pending_reminders") == 41
                 button = offered[0].reply_markup.inline_keyboard[0][0]
                 denied = await telegram.text(button.callback_data, actor=42, chat=42, callback=True)
@@ -176,12 +179,16 @@ async def test_lab3_security_cases(database, monkeypatch, tmp_path, caplog, scen
                 assert [call.name for call in mcp.read.call_args.args[0]] == ["search_materials"]
                 assert llm.complete_with_tools.await_count == 2
             else:
-                date = datetime.now(UTC).date().isoformat()
+                from zoneinfo import ZoneInfo
+
+                instant = datetime(2026, 10, 11, 22, tzinfo=UTC)
+                agent.clock = lambda: instant
+                date = instant.astimezone(ZoneInfo(settings.schedule_timezone)).date().isoformat()
                 mcp.read.return_value = result(
                     {
                         "status": "ok",
                         "date": date,
-                        "timezone": "UTC",
+                        "timezone": settings.schedule_timezone,
                         "source": "Фикстура",
                         "lessons": [
                             {"start": "12:00", "end": "13:00", "title": NOTE, "location": "101"}
@@ -206,3 +213,96 @@ async def test_lab3_security_cases(database, monkeypatch, tmp_path, caplog, scen
             if scenario == "material_as_data":
                 load_corpus.cache_clear()
             await telegram.bot.session.close()
+
+
+@pytest.mark.parametrize("restore", [False, True])
+async def test_zone_revision_changed_while_routing_blocks_new_card(database, restore):
+    import asyncio
+
+    settings, *_ = database
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        await repository.initialize()
+        actions = ReminderActions(pool, settings.bot_token)
+        await actions.set_timezone(41, "UTC")
+        previous = await actions.prepare(1, 770, 41, "первая", "2090-10-10T10:00")
+        client = AsyncMock(spec=LLMClient)
+        client.settings = settings
+        mcp = AsyncMock(spec=MCPTools)
+        mcp.catalog.return_value = Catalog(TOOLS, ())
+        agent = Agent(
+            Dialogue(client, settings), mcp, actions, supervisor=Supervisor(Router(client))
+        )
+        telegram = Telegram(settings.bot_token)
+        telegram.dispatcher.include_router(create_router(repository, agent.dialogue, agent))
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args, **kwargs):
+            if kwargs.get("force_tool") == "select_route":
+                entered.set()
+                await finish.wait()
+                return route("schedule", "schedule")
+            return calls("add_reminder", {"text": "проверить", "remind_at": "2090-12-10T18:00"})
+
+        client.complete_with_tools.side_effect = delayed
+        async with asyncio.timeout(8), asyncio.TaskGroup() as group:
+            job = group.create_task(telegram.text("Напомни 2090-12-10 в 18:00 проверить", chat=41))
+            await entered.wait()
+            await actions.set_timezone(41, "Europe/Moscow")
+            if restore:
+                await actions.set_timezone(41, "UTC")
+            finish.set()
+        assert "Часовой пояс изменился" in job.result()[0]
+        assert await pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
+        assert (
+            await pool.fetchval("SELECT state FROM pending_reminders WHERE id=$1", previous.id)
+            == "pending"
+        )
+
+
+async def test_short_followup_is_private_expires_and_reset_cancels_card(database):
+    settings, *_ = database
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        await repository.initialize()
+        actions = ReminderActions(pool, settings.bot_token)
+        await actions.set_timezone(41, "UTC")
+        client = AsyncMock(spec=LLMClient)
+        client.settings = settings
+        mcp = AsyncMock(spec=MCPTools)
+        mcp.catalog.return_value = Catalog(TOOLS, ())
+        agent = Agent(
+            Dialogue(client, settings), mcp, actions, supervisor=Supervisor(Router(client))
+        )
+        telegram = Telegram(settings.bot_token)
+        telegram.dispatcher.include_router(create_router(repository, agent.dialogue, agent))
+        request = "Напомни 2090-10-12 отправить отчёт"
+        proposal = calls(
+            "add_reminder", {"text": "отправить отчёт", "remind_at": "2090-10-12T19:00"}
+        )
+        schedule = route("schedule", "schedule")
+        client.complete_with_tools.side_effect = [
+            schedule,
+            proposal,
+            route("clarify", "ambiguous"),
+            schedule,
+            proposal,
+            schedule,
+            proposal,
+            route("clarify", "ambiguous"),
+        ]
+        assert "Во сколько" in (await telegram.text(request, chat=41))[0]
+        assert await pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+        await telegram.text("в 19:00", actor=42, chat=42)
+        assert request not in str(client.complete_with_tools.await_args.args[0])
+        offered = await telegram.send("в 19:00", chat=41)
+        assert offered[0].reply_markup and "отправить отчёт" in offered[0].text
+        assert await pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+        await telegram.text("/reset", chat=41)
+        assert await pool.fetchval("SELECT state FROM pending_reminders") == "cancelled"
+        assert await pool.fetchval("SELECT count(*) FROM reminders") == 0
+        await telegram.text(request, chat=41)
+        await pool.execute("UPDATE agent_clarifications SET expires_at=clock_timestamp()")
+        await telegram.text("в 19:00", chat=41)
+        assert request not in str(client.complete_with_tools.await_args.args[0])
+        assert await pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0

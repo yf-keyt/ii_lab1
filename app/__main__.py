@@ -159,8 +159,10 @@ def main() -> int:
         asyncio.run(run(settings))
     except KeyboardInterrupt:
         logger.info("Бот остановлен.")
-    except Exception:
-        logger.exception("Не удалось запустить бот. Проверьте БД, токен и прокси.")
+    except Exception as exc:
+        logger.error(
+            "Не удалось запустить бот (%s). Проверьте БД, токен и прокси.", type(exc).__name__
+        )
         return 1
     return 0
 

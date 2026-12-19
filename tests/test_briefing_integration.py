@@ -9,7 +9,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from test_integration import database as database
-from test_outbound_integration import ACTOR, BOT, CHAT, Clock, confirmation, sender
+from test_outbound_integration import (
+    ACTOR,
+    BOT,
+    CHAT,
+    Clock,
+    confirmation,
+    legacy_confirmation,
+    sender,
+)
 from test_proactive_integration import Telegram
 from test_weather import weather_api as weather_api
 
@@ -47,10 +55,13 @@ def window():
     return briefing_window(day, TZ)
 
 
-async def opt_in(pool, settings, session):
+async def opt_in(pool, settings, session, *, legacy=False):
     notifications = Notifications(pool, Weather(session))
     await notifications.observe(TARGET, datetime.now(UTC), 1)
-    await ReminderActions(pool, settings.bot_token).set_timezone(ACTOR, TZ)
+    if legacy:
+        await pool.execute("UPDATE assistant_users SET timezone=$1 WHERE user_id=$2", TZ, ACTOR)
+    else:
+        await ReminderActions(pool, settings.bot_token).set_timezone(ACTOR, TZ)
     choice = await notifications.offer_city(TARGET, WeatherQuery(city="Казань, RU"))
     assert await notifications.confirm_city(TARGET, choice.id, 1)
     assert await notifications.set_briefing(TARGET, True) == "enabled"
@@ -232,9 +243,9 @@ async def test_restart_expiry_timezone_change_and_reuse_of_unsent_date(
         with monkeypatch.context() as patch:
             patch.setattr(migrate, "_load_migrations", lambda: migrations[:8])
             await Repository(pool, settings).initialize()
-        await opt_in(pool, settings, session)
+        await opt_in(pool, settings, session, legacy=True)
         queue = OutboundQueue(pool, BOT, clock=clock)
-        receipt = await confirmation(pool, settings, window.due.astimezone(ZoneInfo(TZ)))
+        receipt = await legacy_confirmation(pool, settings, window.due.astimezone(ZoneInfo(TZ)))
         assert await queue.enqueue() == 1
         sent = await queue.claim(uuid4())
         assert await queue.authorize(sent) is not None

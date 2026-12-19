@@ -35,6 +35,27 @@ class FunctionTool:
     parameters: dict[str, Any]
 
 
+def tool_options_for(tools, force_tool=None):
+    if not tools:
+        return {}
+    return {
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                },
+            }
+            for tool in tools
+        ],
+        "tool_choice": (
+            {"type": "function", "function": {"name": force_tool}} if force_tool else "auto"
+        ),
+    }
+
+
 @dataclass(frozen=True)
 class ToolCall:
     id: str
@@ -183,29 +204,12 @@ class LLMClient:
             raise ValueError("Duplicate tool names")
         if force_tool is not None and force_tool not in allowed:
             raise ValueError("Forced tool is not offered")
-        tool_options = {}
-        if tools:
-            tool_options = {
-                "tools": [
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.parameters,
-                        },
-                    }
-                    for tool in tools
-                ],
-                "tool_choice": (
-                    {"type": "function", "function": {"name": force_tool}} if force_tool else "auto"
-                ),
+        tool_options = tool_options_for(tools, force_tool)
+        if tools and self.settings.llm_base_url == "https://openrouter.ai/api/v1":
+            tool_options["provider"] = {
+                "require_parameters": True,
+                "max_price": {"prompt": 0, "completion": 0, "request": 0},
             }
-            if self.settings.llm_base_url == "https://openrouter.ai/api/v1":
-                tool_options["provider"] = {
-                    "require_parameters": True,
-                    "max_price": {"prompt": 0, "completion": 0, "request": 0},
-                }
         request_id = uuid.uuid4().hex
         started = time.monotonic()
         status = "error"

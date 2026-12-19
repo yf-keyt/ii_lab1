@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import asyncpg
 from pydantic import TypeAdapter, ValidationError
 
+from app.clarifications import RoutingState
 from app.reminder_time import ReminderQuery, ReminderReceipt, ReminderText, normalize_time, zone_for
 from app.tool_contracts import ToolDataError
 
@@ -49,14 +50,20 @@ class ReminderActions:
 
     async def set_timezone(self, owner_id: int, zone_name: str) -> None:
         zone = zone_for(zone_name)
-        await self.pool.execute(
-            """
-            INSERT INTO assistant_users (user_id, timezone) VALUES ($1, $2)
-            ON CONFLICT (user_id) DO UPDATE SET timezone = EXCLUDED.timezone
-            """,
-            owner_id,
-            zone.key,
-        )
+        async with self.pool.acquire(timeout=5) as conn, conn.transaction():
+            changed = await conn.fetchval(
+                """
+                INSERT INTO assistant_users (user_id, timezone) VALUES ($1, $2)
+                ON CONFLICT (user_id) DO UPDATE SET timezone = EXCLUDED.timezone,
+                    timezone_revision = assistant_users.timezone_revision + 1
+                WHERE assistant_users.timezone IS DISTINCT FROM EXCLUDED.timezone
+                RETURNING user_id
+                """,
+                owner_id,
+                zone.key,
+            )
+            if changed is not None:
+                await conn.execute("DELETE FROM agent_clarifications WHERE owner_id=$1", owner_id)
 
     async def prepare(
         self, bot_id: int, update_id: int, owner_id: int, text: str, requested_at: str
@@ -72,6 +79,8 @@ class ReminderActions:
         owner_id: int,
         text: str,
         requested_at: str,
+        *,
+        state: RoutingState | None = None,
     ) -> Proposal:
         async with conn.transaction():
             await conn.execute(
@@ -79,9 +88,13 @@ class ReminderActions:
                 owner_id,
             )
             # Serialize preparations and zone changes for the same owner.
-            zone_name = await conn.fetchval(
-                "SELECT timezone FROM assistant_users WHERE user_id = $1 FOR UPDATE", owner_id
-            )
+            if state is not None:
+                await state.verify_locked(conn, bot_id, owner_id)
+                zone_name = state.zone
+            else:
+                zone_name = await conn.fetchval(
+                    "SELECT timezone FROM assistant_users WHERE user_id = $1 FOR UPDATE", owner_id
+                )
             existing = await conn.fetchrow(
                 "SELECT * FROM pending_reminders WHERE bot_id = $1 AND update_id = $2",
                 bot_id,
@@ -133,6 +146,11 @@ class ReminderActions:
             if row is None:
                 # A conflicting identity is not a valid replay. Roll back supersession.
                 raise ToolDataError("confirmation_denied")
+            await conn.execute(
+                "DELETE FROM agent_clarifications WHERE bot_id=$1 AND owner_id=$2",
+                bot_id,
+                owner_id,
+            )
             return self._owned(row, owner_id)
 
     @staticmethod

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 
 from mcp import types
 from pydantic import Field, ValidationError
@@ -14,6 +14,7 @@ from app.agent_contracts import KnowledgeFacts, ScheduleFacts
 from app.agent_mcp import MCPTools, ReadCall
 from app.agent_reply import AgentReply, WeatherSelection, failure_decision
 from app.briefing_time import day_bounds
+from app.clarifications import RoutingState
 from app.llm import FunctionTool, LLMClient, LLMError, ToolCall, ToolCallCompletion
 from app.materials import (
     MATERIALS_URI,
@@ -29,10 +30,13 @@ from app.mcp_client import DiscoveryError
 from app.mcp_server import MATERIALS_OUTPUT, SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.reminder_time import ReminderText, zone_for
 from app.reminders import ReminderActions
+from app.request_time import checked_time, time_evidence
+from app.routing import grounded_subject, reminder_requested
 from app.schedule import WEEK_URI, DailySchedule, LocalDaySchedule, ScheduleDay, WeeklySchedule
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
 from app.weather import AmbiguousCity, CityNotFound, ConfirmedPlace, PlaceSummary, WeatherCurrent
 
+SUBJECT_QUESTION = "О чём напомнить?"
 SELECTABLE_LOCATIONS = 8
 SCHEDULE_PROMPT = "Ты специалист по расписанию и подготовке напоминаний."
 LIFESTYLE_PROMPT = (
@@ -128,10 +132,13 @@ class ScheduleSpecialist:
             ]
         )
 
-    async def week(self, access: Access) -> AgentReply:
+    async def week(self, access: Access, now: datetime, timezone: str) -> AgentReply:
         try:
             result = await self.mcp.read_resource(WEEK_URI, access=access)
             week = WeeklySchedule.model_validate_json(json_resource(result, WEEK_URI))
+            today = now.astimezone(zone_for(timezone)).date().isoformat()
+            if week.timezone != timezone or not week.days[0].date <= today <= week.days[-1].date:
+                raise ToolDataError("mcp_invalid_result")
         except (ToolDataError, ValidationError) as exc:
             return _failure(exc.code if isinstance(exc, ToolDataError) else "mcp_invalid_result")
         lines = [f"Расписание на неделю ({week.timezone})"]
@@ -165,7 +172,14 @@ class ScheduleSpecialist:
         return value
 
     async def prepare(
-        self, session, owner, text: str, call: ToolCall, access: Access
+        self,
+        session,
+        owner,
+        text: str,
+        call: ToolCall,
+        access: Access,
+        state: RoutingState,
+        now: datetime,
     ) -> AgentReply:
         if (
             call.name != WRITE_TOOL
@@ -175,16 +189,15 @@ class ScheduleSpecialist:
             return _failure("access_denied")
         try:
             draft = ReminderCandidate.model_validate(call.arguments)
-            if re.search(
-                r"\b(?:утром|дн[её]м|вечером|ночью)\b", text, re.IGNORECASE
-            ) and not re.search(
-                r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\bв\s+(?:[01]?\d|2[0-3])\b"
-                r"|\b(?:полдень|полночь|через)\b",
-                text,
-                re.IGNORECASE,
-            ):
+            prior = state.pending.request if state.pending else ""
+            if not reminder_requested(text):
+                return _failure("access_denied")
+            reply = text.removeprefix(prior + "\n") if prior else text
+            evidence = time_evidence(prior, reply, now) if prior else text
+            moment = checked_time(evidence, draft_time(draft.remind_at, evidence), now, state.zone)
+            if not grounded_subject(draft.text, prior, reply):
                 return AgentReply(
-                    "Во сколько напомнить?",
+                    SUBJECT_QUESTION,
                     Decision(
                         "clarify",
                         ("add_reminder",),
@@ -193,9 +206,14 @@ class ScheduleSpecialist:
                         reason="missing",
                     ),
                 )
-            moment = draft_time(draft.remind_at, text)
             proposal = await self.reminders.prepare_on(
-                session.connection, owner.bot, owner.update, owner.user, draft.text, moment
+                session.connection,
+                owner.bot,
+                owner.update,
+                owner.user,
+                draft.text,
+                moment,
+                state=state,
             )
             if proposal.state != "pending":
                 raise ToolDataError(

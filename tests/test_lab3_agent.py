@@ -55,6 +55,12 @@ def harness():
     session.save_turn = AsyncMock()
     session.connection = AsyncMock()
     session.connection.fetchval.return_value = "Europe/Moscow"
+    session.connection.fetchrow.return_value = {
+        "timezone": "Europe/Moscow",
+        "timezone_revision": 0,
+        "update_id": None,
+    }
+    session.connection.transaction = MagicMock(return_value=AsyncMock())
     agent = Agent(
         Dialogue(model, settings),
         mcp,
@@ -120,6 +126,8 @@ async def test_schedule_week_dispatches_one_verified_resource_call(harness):
         ("schedule://other-week", "application/json", "Europe/Moscow", range(12, 19)),
         (WEEK_URI, "text/plain", "Europe/Moscow", range(12, 19)),
         (WEEK_URI, "application/json", "Not/AZone", range(12, 19)),
+        (WEEK_URI, "application/json", "Europe/Moscow", range(19, 26)),
+        (WEEK_URI, "application/json", "UTC", range(12, 19)),
         (WEEK_URI, "application/json", "Europe/Moscow", [12, 12, 14, 15, 16, 17, 18]),
         (WEEK_URI, "application/json", "Europe/Moscow", range(13, 20)),
     ],

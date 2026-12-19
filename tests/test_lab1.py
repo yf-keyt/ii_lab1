@@ -40,10 +40,12 @@ class MemorySession:
         return self.turns[:]
 
     async def set_mode(self, mode):
-        self.mode = mode
-        await self.reset()
+        if self.mode != mode:
+            self.mode = mode
+            self.turns.clear()
 
     async def reset(self):
+        self.translation_language = None
         self.turns.clear()
 
     async def set_temperature(self, temperature):
@@ -52,7 +54,7 @@ class MemorySession:
     async def save_turn(self, text, answer, *, language=None):
         if language is not None and language != self.translation_language:
             self.translation_language = language
-            await self.reset()
+            self.turns.clear()
         self.turns.append(Turn(text, answer))
 
 
@@ -170,7 +172,7 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
     assert client.complete.call_args.args[1] == 0.7
     assert await send("/reset") == ["История очищена. Режим и temperature сохранены."]
     assert repository.users[41].turns == []
-    assert await repository.users[41].preferences() == Preferences("translate", 0.7, "английский")
+    assert await repository.users[41].preferences() == Preferences("translate", 0.7)
     assert repository.users[42].turns == [Turn("Другая история", "Ответ")]
 
 
@@ -193,7 +195,6 @@ async def test_settings_displays_saved_language_only_in_translation_mode(harness
     client.complete.reset_mock()
     await send("/review")
     await send("/settings 0.7")
-    await send("/reset")
 
     assert await send("/settings") == [
         f"Режим: /review\nМодель: {settings.llm_model}\ntemperature: 0.7"
@@ -326,6 +327,7 @@ def test_llm_config_required_validated_and_hidden(tmp_path):
         ("MAX_CONCURRENT_UPDATES", "65"),
         ("MAX_CONCURRENT_UPDATES", "bad"),
         ("HISTORY_MAX_TOKENS", "0"),
+        ("HISTORY_MAX_TOKENS", "4999"),
         ("LLM_BASE_URL", "https://user:secret@host/v1"),
         ("LLM_BASE_URL", "http://host/v1"),
         ("LLM_MODEL", "bad\nmodel"),
@@ -364,3 +366,10 @@ async def test_pool_timeout_is_not_reported_as_user_busy(harness):
     repository.session = Repository(pool, settings).session
     assert await send("Вопрос") == ["Не удалось обработать запрос. Попробуйте позже."]
     client.complete.assert_not_awaited()
+
+
+async def test_same_mode_preserves_earlier_dialogue(harness):
+    send, repository, *_ = harness
+    await send("Мой проект")
+    assert await send("/study") == ["Режим: /study. История сохранена."]
+    assert repository.users[41].turns == [Turn("Мой проект", "Ответ")]

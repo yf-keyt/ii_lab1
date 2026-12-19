@@ -6,8 +6,8 @@ from pydantic import ValidationError
 
 from app.access_policy import Access, Component
 from app.agent_contracts import AgentRequest, AgentResult, RouteDecision
-from app.context import Turn, build_context
-from app.llm import FunctionTool, LLMClient, LLMError, ToolCallCompletion
+from app.context import Turn, build_context, field_cost
+from app.llm import FunctionTool, LLMClient, LLMError, ToolCallCompletion, tool_options_for
 from app.tracing import span
 
 MIN_CONFIDENCE = 0.6
@@ -56,8 +56,9 @@ class Router:
             ROUTER_PROMPT,
             history[-2:],
             request.text,
-            4,
-            self.client.settings.history_max_tokens + 2048,
+            min(4, self.client.settings.history_max_messages),
+            self.client.settings.history_max_tokens
+            - field_cost(tool_options_for((ROUTE_TOOL,), ROUTE_TOOL.name)),
         )
         try:
             result = await self.client.complete_with_tools(

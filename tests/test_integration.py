@@ -173,7 +173,7 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
             await user.set_mode("review")
             await user.save_turn("Код", "Проверка")
             await user.reset()
-            assert await user.preferences() == Preferences("review", 0.7, "английский")
+            assert await user.preferences() == Preferences("review", 0.7)
         async with repository.session(42) as other:
             assert await other.history() == [Turn("Другой", "Другой ответ")]
             assert await other.preferences() == Preferences("study", 0.3)

@@ -8,7 +8,7 @@ import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 from aiohttp import ClientSession
@@ -67,7 +67,7 @@ class EvaluationBoundaries:
             for call in calls
         )
 
-    async def prepare_on(self, _, bot, update, user, text, requested_at):
+    async def prepare_on(self, _, bot, update, user, text, requested_at, *, state=None):
         moment, zone = normalize_time(requested_at, self.zone)
         if moment <= self.now:
             raise ToolDataError("reminder_past")
@@ -83,6 +83,12 @@ class EvaluationSession:
     def __init__(self, zone):
         self.connection = AsyncMock()
         self.connection.fetchval.return_value = zone
+        self.connection.fetchrow.return_value = {
+            "timezone": zone,
+            "timezone_revision": 0,
+            "update_id": None,
+        }
+        self.connection.transaction = MagicMock(return_value=AsyncMock())
 
     async def preferences(self):
         return Preferences("study", 0.3)

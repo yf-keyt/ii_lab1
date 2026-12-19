@@ -56,6 +56,35 @@ def due():
     return (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
 
 
+async def legacy_proposal(pool, due, update, text):
+    """Populate only fields present in schema 7/8, before the current app starts."""
+    await pool.execute(
+        "INSERT INTO assistant_users (user_id) VALUES($1) ON CONFLICT DO NOTHING", ACTOR
+    )
+    return await pool.fetchval(
+        """INSERT INTO pending_reminders
+           (id,bot_id,update_id,owner_id,text,remind_at,timezone,expires_at)
+           VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,clock_timestamp()+interval '5 minutes')
+           RETURNING id""",
+        BOT,
+        update,
+        ACTOR,
+        text,
+        due,
+        getattr(due.tzinfo, "key", "UTC"),
+    )
+
+
+async def legacy_confirmation(pool, settings, due, *, real_mcp=False):
+    key = await legacy_proposal(pool, due, 1, TEXT)
+    actions = ReminderActions(pool, settings.bot_token)
+    grant = await actions.decide(BOT, ACTOR, key, confirm=True)
+    if real_mcp:
+        writer = ReminderMCPClient(reminder_server_parameters(settings))
+        return await writer.consume(grant, access=REMINDER_CONFIRMATION)
+    return await ReminderWriter(pool).consume(grant.query, grant.metadata)
+
+
 async def confirmation(pool, settings, due, *, bot=BOT, update=1, text=TEXT, real_mcp=False):
     actions = ReminderActions(pool, settings.bot_token)
     proposal = await actions.prepare(bot, update, ACTOR, text, due.isoformat())
@@ -111,10 +140,10 @@ async def test_migration_from_v7_race_deduplicates_and_sends_only_to_known_desti
         with monkeypatch.context() as patch:
             patch.setattr(migrate, "_load_migrations", lambda: steps[:7])
             await Repository(first, settings).initialize()
-        receipt = await confirmation(first, settings, due, real_mcp=True)
+        receipt = await legacy_confirmation(first, settings, due, real_mcp=True)
         awaiting = ReminderActions(first, settings.bot_token)
-        unfinished = await awaiting.prepare(BOT, 2, ACTOR, "Без подтверждения", due.isoformat())
-        await awaiting.decide(BOT, ACTOR, unfinished.id, confirm=True)
+        unfinished = await legacy_proposal(first, due, 2, "Без подтверждения")
+        await awaiting.decide(BOT, ACTOR, unfinished, confirm=True)
         await Repository(first, settings).initialize()
         queue = OutboundQueue(first, BOT, clock=clock)
         concurrent = OutboundQueue(second, BOT, clock=clock)

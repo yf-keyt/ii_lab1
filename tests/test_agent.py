@@ -8,6 +8,7 @@ from mcp import types
 from app.agent import Agent
 from app.agent_audit import RequestOwner
 from app.agent_mcp import MCPTools
+from app.clarifications import RoutingState
 from app.config import Settings
 from app.dialogue import Dialogue
 from app.llm import Completion, LLMClient, LLMError, ToolCall, ToolCallCompletion
@@ -87,6 +88,12 @@ def harness():
     session.save_turn = AsyncMock()
     session.connection = AsyncMock()
     session.connection.fetchval.return_value = "Europe/Moscow"
+    session.connection.fetchrow.return_value = {
+        "timezone": "Europe/Moscow",
+        "timezone_revision": 0,
+        "update_id": None,
+    }
+    session.connection.transaction = MagicMock(return_value=AsyncMock())
     return Agent(Dialogue(client, settings), mcp, reminders, clock=lambda: TIME), session
 
 
@@ -236,10 +243,16 @@ async def test_free_text_reminder_only_prepares_with_trusted_owner(harness):
             "r", "add_reminder", {"text": proposed.text, "remind_at": "2026-10-13T18:30+03:00"}
         )
     )
-    reply = await agent.respond(session, OWNER, "Напомни завтра в 18:30")
+    reply = await agent.respond(session, OWNER, f"Напомни завтра в 18:30 {proposed.text}")
     assert reply.proposal == proposed
     agent.schedule.reminders.prepare_on.assert_awaited_once_with(
-        session.connection, OWNER.bot, OWNER.update, OWNER.user, proposed.text, "2026-10-13T18:30"
+        session.connection,
+        OWNER.bot,
+        OWNER.update,
+        OWNER.user,
+        proposed.text,
+        "2026-10-13T18:30",
+        state=RoutingState("Europe/Moscow", 0),
     )
     assert all(proposed.text not in str(arg) for arg in session.connection.execute.call_args.args)
     agent.mcp.read.assert_not_awaited()

@@ -87,10 +87,13 @@ def create_router(repository: Repository, dialogue: Dialogue, agent: Agent | Non
         request = command.args if command.command == "translate" else None
 
         async def action(session):
-            if not request or (await session.preferences()).mode != "translate":
+            changed = (await session.preferences()).mode != command.command
+            if changed:
                 await session.set_mode(command.command)
+            if changed or not request:
+                status = "очищена" if changed else "сохранена"
                 await message.answer(
-                    f"Режим: /{command.command}. История очищена.", parse_mode=None
+                    f"Режим: /{command.command}. История {status}.", parse_mode=None
                 )
             if request:
                 await respond(message, session, request, event_update)

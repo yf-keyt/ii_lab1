@@ -73,18 +73,19 @@ async def test_inline_request_and_new_language_are_decided_by_model(harness):
     assert repo.users[41].translation_language == "немецкий"
 
 
-async def test_language_only_and_reset_preserve_preference(harness):
+async def test_language_only_and_reset_forgets_preference(harness):
     send, repo, client, _ = harness
     client.complete.side_effect = [
         translation_answer("Что перевести?", "турецкий"),
-        translation_answer("İyi akşamlar.", "турецкий"),
+        translation_answer("На какой язык перевести?", None),
     ]
     assert (await send("/translate По-турецки, пожалуйста"))[-1] == "Что перевести?"
     assert repo.users[41].translation_language == "турецкий"
     await send("/reset")
-    assert await send("Добрый вечер") == ["İyi akşamlar."]
-    assert len(client.complete.call_args.args[0]) == 3
-    assert "турецкий" in client.complete.call_args.args[0][1]["content"]
+    assert repo.users[41].translation_language is None
+    assert await send("Добрый вечер") == ["На какой язык перевести?"]
+    assert len(client.complete.call_args.args[0]) == 2
+    assert "турецкий" not in repr(client.complete.call_args.args[0])
 
 
 @pytest.mark.parametrize("kind", ["timeout", "quota", "invalid", "unavailable"])

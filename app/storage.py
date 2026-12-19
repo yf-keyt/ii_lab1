@@ -44,16 +44,45 @@ class UserSession:
         return [Turn(row["user_text"], row["assistant_text"]) for row in reversed(rows)]
 
     async def reset(self) -> None:
+        async with self.connection.transaction():
+            await self.connection.execute(
+                "UPDATE assistant_users SET translation_language=NULL WHERE user_id=$1",
+                self.user_id,
+            )
+            await self.clear_turns()
+            await self.connection.execute(
+                "DELETE FROM notification_city_choices WHERE actor_id=$1", self.user_id
+            )
+            await self.connection.execute(
+                "UPDATE pending_reminders SET state='cancelled' "
+                "WHERE owner_id=$1 AND state='pending'",
+                self.user_id,
+            )
+
+    async def clear_turns(self) -> None:
+        await self.connection.execute(
+            "UPDATE delivery_jobs SET state='done', payload=NULL, body=NULL "
+            "WHERE owner_id=$1 AND state='failed'",
+            self.user_id,
+        )
+        await self.connection.execute(
+            "DELETE FROM agent_clarifications WHERE owner_id=$1", self.user_id
+        )
+        await self.connection.execute("DELETE FROM weather_choices WHERE owner_id=$1", self.user_id)
         await self.connection.execute("DELETE FROM assistant_turns WHERE user_id=$1", self.user_id)
 
     async def set_mode(self, mode: str) -> None:
         if mode not in PROMPTS:
             raise ValueError("Invalid mode")
         async with self.connection.transaction():
-            await self.connection.execute(
-                "UPDATE assistant_users SET mode=$2 WHERE user_id=$1", self.user_id, mode
+            changed = await self.connection.fetchval(
+                "UPDATE assistant_users SET mode=$2 WHERE user_id=$1 AND mode<>$2 "
+                "RETURNING user_id",
+                self.user_id,
+                mode,
             )
-            await self.reset()
+            if changed is not None:
+                await self.clear_turns()
 
     async def set_temperature(self, temperature: float) -> None:
         if temperature not in TEMPERATURES:
@@ -67,14 +96,17 @@ class UserSession:
     async def save_turn(self, text: str, answer: str, *, language: str | None = None) -> None:
         async with self.connection.transaction():
             if language is not None:
-                changed = await self.connection.fetchval(
-                    "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1 "
-                    "AND translation_language IS DISTINCT FROM $2 RETURNING user_id",
+                previous = await self.connection.fetchval(
+                    "SELECT translation_language FROM assistant_users WHERE user_id=$1 FOR UPDATE",
+                    self.user_id,
+                )
+                if previous and previous.casefold() != language.casefold():
+                    await self.clear_turns()
+                await self.connection.execute(
+                    "UPDATE assistant_users SET translation_language=$2 WHERE user_id=$1",
                     self.user_id,
                     language,
                 )
-                if changed is not None:
-                    await self.reset()
             await self.connection.execute(
                 "INSERT INTO assistant_turns (user_id, user_text, assistant_text) "
                 "VALUES ($1, $2, $3)",
@@ -88,10 +120,12 @@ class UserSession:
                 self.user_id,
             )
             keep = []
-            remaining = self.settings.history_max_tokens
+            remaining = 512 * 1024  # independent storage budget per user, in UTF-8 bytes
             for row in rows:
                 cost = estimate_tokens(row["user_text"]) + estimate_tokens(row["assistant_text"])
-                if len(keep) * 2 + 2 > self.settings.history_max_messages or cost > remaining:
+                if len(keep) * 2 + 2 > self.settings.history_max_messages or (
+                    keep and cost > remaining
+                ):
                     break
                 keep.append(row["id"])
                 remaining -= cost
