@@ -282,6 +282,9 @@ async def test_quota_keeps_commands_ready_but_no_false_health(live):
     assert status == 503 and body["status"] == "degraded" and body["llm"] == "quota"
     assert (await health_result(q.health, readiness=True))[0] == 200
     assert s.llm.await_count == 1
+    await q.ingest([event(3, "/why")])
+    await q.process(41)
+    assert "исчерпан лимит запросов к модели" in sent(s)[-1].text
 
 
 @pytest.mark.parametrize("kind", ["reminder", "clarification", "weather"])
@@ -623,3 +626,212 @@ async def test_invalid_receipts_do_not_commit_language_and_health_detects_backlo
     assert s.llm.await_count == 1
     await s.pool.execute("ALTER TABLE delivery_jobs DROP COLUMN message_date")
     assert (await health_result(q.health, readiness=True))[0] == 503
+
+
+async def test_restart_database_with_unacknowledged_tail_and_duplicate_batch(database, live):
+    _, docker, ready, name = database
+    s, q = live, inbox(live)
+    s.llm.return_value = Completion("Я" * 4096 + "конец", {}, "stop")
+    batch = [event(1, "Расскажи о Python"), event(2, "/retry")]
+    await q.ingest(batch)
+    original = s.bot.session.side_effect
+
+    async def lost(bot, method, **kwargs):
+        if isinstance(method, SendMessage) and method.text == "конец":
+            raise TimeoutError
+        return receipt(method)
+
+    s.bot.session.side_effect = lost
+    await q.process(41)
+    await asyncio.to_thread(docker, "stop", name)
+    assert (await health_result(q.health, readiness=True))[0] == 503
+    await asyncio.to_thread(docker, "start", name)
+    await asyncio.to_thread(ready)
+    s.bot.session.side_effect = original
+    await s.repo.initialize()
+    restarted = inbox(s)
+    await restarted.ingest(batch)
+    await restarted.process(41)
+    assert [m.text for m in sent(s)] == ["Я" * 4096, "конец", "конец"]
+    assert s.llm.await_count == 1 and s.client.complete_with_tools.await_count == 1
+    assert await s.pool.fetchval("SELECT count(*) FROM assistant_turns") == 1
+    assert not await s.pool.fetchval("SELECT count(*) FROM delivery_jobs WHERE state<>'done'")
+
+
+async def test_city_card_expiry_and_concurrent_retry_workers(live):
+    from test_weather import KAZAN
+
+    from app.storage import BusyError
+    from app.weather import Place
+
+    s, q = live, inbox(live)
+    s.notify.weather.find_places.return_value = [Place.model_validate(KAZAN)]
+    original = s.bot.session.side_effect
+
+    async def bad_address(bot, method, **kwargs):
+        return receipt(method).model_copy(update={"chat": Chat(id=999, type="private")})
+
+    s.bot.session.side_effect = bad_address
+    await q.ingest([event(1, "/city Казань"), event(2, "/retry"), event(3, "/retry")])
+    await q.process(41)
+    assert await s.pool.fetchval("SELECT state FROM delivery_jobs WHERE update_id=1") == "failed"
+    await s.pool.execute("UPDATE notification_city_choices SET expires_at=now()")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(bot, method, **kwargs):
+        entered.set()
+        await release.wait()
+        return receipt(method)
+
+    s.bot.session.side_effect = delayed
+    task = asyncio.create_task(q.process(41))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        with pytest.raises(BusyError):
+            await inbox(s).process(41)
+    finally:
+        release.set()
+        await task
+    assert "устарел" in sent(s)[-1].text and sent(s)[-1].reply_markup is None
+    s.bot.session.side_effect = original
+    await q.process(41)
+    assert "Нет сохранённого" in sent(s)[-1].text
+    assert s.notify.weather.find_places.await_count == 1
+    assert await s.pool.fetchval("SELECT city_id FROM notification_preferences") is None
+
+
+async def test_callback_ack_decode_failure_does_not_cancel_reminder_and_retry_is_read_only(live):
+    from aiogram.exceptions import ClientDecodeError
+    from aiogram.methods import AnswerCallbackQuery
+
+    s, q = live, inbox(live)
+    await q.ingest([event(1, "/timezone UTC"), event(2, "/remind 2090-10-10T12:00 | текст")])
+    await q.process(41)
+    await q.process(41)
+    key = sent(s)[-1].reply_markup.inline_keyboard[0][0].callback_data
+    await q.ingest([event(3, key, callback=True), event(4, "/retry")])
+    original = s.bot.session.side_effect
+
+    async def lost(bot, method, **kwargs):
+        if isinstance(method, AnswerCallbackQuery):
+            raise ClientDecodeError("bad", ValueError(), "unreadable")
+        raise TimeoutError
+
+    s.bot.session.side_effect = lost
+    await q.process(41)
+    assert q.health.mcp.snapshot() == "ok"
+    assert await s.pool.fetchval("SELECT count(*) FROM reminders") == 1
+    assert (
+        await s.pool.fetchval("SELECT delivery FROM agent_decisions WHERE update_id=3") == "failed"
+    )
+    s.bot.session.side_effect = original
+    await inbox(s).process(41)
+    assert "Напоминание сохранено." in sent(s)[-1].text
+    assert await s.pool.fetchval("SELECT count(*) FROM agent_decisions WHERE action='confirm'") == 1
+    assert await s.pool.fetchval("SELECT delivery FROM agent_decisions WHERE update_id=3") == "sent"
+
+
+async def test_backoff_boundaries_and_newer_answer_invalidates_retry(live):
+    s, q = live, inbox(live)
+    delays = {41: 0, 42: 1, 43: 60, 44: 61}
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, SendMessage):
+            raise TelegramRetryAfter(method, "slow", retry_after=delays[method.chat_id])
+        return receipt(method)
+
+    original = s.bot.session.side_effect
+    s.llm.return_value = Completion("Ответ", {}, "stop")
+    s.bot.session.side_effect = transport
+    await q.ingest([event(owner, "Что такое граф?", owner) for owner in delays])
+    await asyncio.gather(*(q.process(owner) for owner in delays))
+    rows = await s.pool.fetch("SELECT owner_id,state,attempts FROM delivery_jobs")
+    assert {r[0]: (r[1], r[2]) for r in rows} == {
+        41: ("failed", 0),
+        42: ("ready", 1),
+        43: ("ready", 1),
+        44: ("failed", 0),
+    }
+    s.bot.session.side_effect = original
+    await q.ingest([event(50, "Новый вопрос"), event(51, "/retry")])
+    await q.process(41)
+    await q.process(41)
+    assert "Нет сохранённого" in sent(s)[-1].text
+    assert await s.pool.fetchval("SELECT user_text FROM assistant_turns") == "Новый вопрос"
+    assert await s.pool.fetchval("SELECT count(*) FROM delivery_jobs WHERE state='failed'") == 1
+
+
+async def test_supervisor_restores_polling_after_database_restart_without_replaying(
+    database, unused_tcp_port, monkeypatch
+):
+    """Restart only the fixture's PostgreSQL. Reintroduce the previously acknowledged batch."""
+    import signal
+    from dataclasses import replace
+
+    from aiogram.client.session.aiohttp import AiohttpSession
+    from aiogram.methods import GetMe, GetUpdates, GetWebhookInfo
+    from aiohttp import ClientSession
+
+    from app import __main__ as application
+    from app.replies import Work
+
+    settings, docker, ready, name = database
+    settings = replace(settings, health_port=unused_tcp_port)
+    callbacks = {}
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", callbacks.__setitem__)
+    first, second = asyncio.Event(), asyncio.Event()
+    messages = []
+    starts = 0
+
+    async def transport(self, bot, method, **kwargs):
+        nonlocal starts
+        if isinstance(method, GetMe):
+            starts += 1
+            return SimpleNamespace(username="test")
+        if isinstance(method, GetWebhookInfo):
+            return SimpleNamespace(url="")
+        if isinstance(method, GetUpdates):
+            if method.offset is None:
+                batch = [event(1, "/settings")]
+                if starts > 1:
+                    batch.append(event(2, "/notifications"))
+                return batch
+            await asyncio.Event().wait()
+        if isinstance(method, SendMessage):
+            messages.append(method.text)
+            return receipt(method)
+        raise AssertionError(type(method))
+
+    deliver = Work.deliver
+
+    async def committed(work, bot, reply):
+        await deliver(work, bot, reply)
+        (first if work.row["update_id"] == 1 else second).set()
+
+    monkeypatch.setattr(Work, "deliver", committed)
+    monkeypatch.setattr(AiohttpSession, "make_request", transport)
+    app = asyncio.create_task(application.supervise(settings))
+    try:
+        async with asyncio.timeout(50):
+            await first.wait()
+            await asyncio.to_thread(docker, "stop", name)
+            await asyncio.to_thread(docker, "start", name)
+            await asyncio.to_thread(ready)
+            await second.wait()
+            assert starts >= 2
+            assert len(messages) == 2 and "temperature" in messages[0] and "Город" in messages[1]
+            async with ClientSession() as session:
+                url = f"http://127.0.0.1:{unused_tcp_port}"
+                async with session.get(url + "/ready") as response:
+                    assert response.status == 200
+                async with session.get(url + "/health") as response:
+                    assert (
+                        response.status == 503 and (await response.json())["status"] == "unverified"
+                    )
+    finally:
+        if signal.SIGTERM in callbacks:
+            callbacks[signal.SIGTERM]()
+        else:
+            app.cancel()
+        async with asyncio.timeout(10):
+            await app

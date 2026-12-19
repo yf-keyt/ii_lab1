@@ -239,3 +239,79 @@ def test_diagnostics_cli_selects_probe_and_filters_unknown_fields(monkeypatch, r
     result = capsys.readouterr().out
     assert "secret" not in result
     assert ("подтверждены" in result) == (not ready and code == 200)
+
+
+async def test_malformed_poll_retries_same_offset_without_logging_payload(monkeypatch, caplog):
+    from aiogram.exceptions import ClientDecodeError, TelegramUnauthorizedError
+    from aiogram.methods import GetUpdates
+
+    from app import jobs
+
+    pause = AsyncMock()
+    monkeypatch.setattr(jobs.asyncio, "sleep", pause)
+    first, second = [Mock(update_id=10)], [Mock(update_id=11)]
+    bot = AsyncMock(
+        side_effect=[
+            first,
+            ClientDecodeError("bad", ValueError(), "PRIVATE_CONTENT"),
+            second,
+            TelegramUnauthorizedError(GetUpdates(), "stop"),
+        ]
+    )
+    inbox = AsyncMock()
+    with pytest.raises(TelegramUnauthorizedError):
+        await jobs.poll(bot, inbox)
+    assert [c.args[0].offset for c in bot.await_args_list] == [None, 11, 11, 12]
+    assert [c.args[0] for c in inbox.ingest.await_args_list] == [first, second]
+    pause.assert_awaited_once_with(1)
+    assert "PRIVATE_CONTENT" not in caplog.text
+
+
+async def test_notification_worker_loss_invalidates_readiness():
+    from time import monotonic
+
+    from app.health import health_result
+
+    task = asyncio.current_task()
+    state = HealthState(
+        pool=Mock(fetchval=AsyncMock(return_value=True)),
+        initialized=True,
+        worker=task,
+        polling_task=task,
+    )
+    state.polling.last_success_at = monotonic()
+    status, body = await health_result(state, readiness=True)
+    assert status == 503 and body["notifications"] == "stopped"
+    state.notifications = task
+    assert (await health_result(state, readiness=True))[0] == 200
+
+
+async def test_shutdown_during_dequeue_cannot_start_new_delivery():
+    from app.jobs import Inbox
+
+    repo = Mock()
+    repo.settings.max_concurrent_updates = 2
+    repo.pool.execute = AsyncMock()
+    inbox = Inbox(repo, Mock(id=42), Mock(), HealthState())
+
+    async def fetched(*args):
+        inbox.stop()
+        return [{"owner_id": 41}]
+
+    repo.pool.fetch = AsyncMock(side_effect=fetched)
+    inbox.process = AsyncMock()
+    await inbox.run()
+    inbox.process.assert_not_awaited()
+
+
+async def test_transient_failure_restarts_service_but_invalid_config_stops(monkeypatch, caplog):
+    from app import __main__ as application
+    from app.config import ConfigError
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
+    attempts = AsyncMock(side_effect=[ConnectionError("private"), ConfigError("configuration")])
+    monkeypatch.setattr(application, "run", attempts)
+    with pytest.raises(ConfigError):
+        await application.supervise(Mock())
+    assert attempts.await_count == 2
+    assert "private" not in caplog.text

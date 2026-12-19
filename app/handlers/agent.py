@@ -5,7 +5,7 @@ from datetime import UTC
 from uuid import UUID
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import ClientDecodeError, TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
@@ -39,6 +39,10 @@ OUTCOMES = {
     "rejected": "отклонено",
 }
 REASONS = {
+    "llm_quota": "исчерпан лимит запросов к модели",
+    "llm_timeout": "модель не ответила вовремя",
+    "llm_unavailable": "сервис модели недоступен",
+    "llm_invalid": "ответ модели не прошёл проверку",
     "remind_format": "неверный формат /remind",
     "schedule_dates": "даты расписания не согласованы с запросом",
     "ungrounded": "нет подтверждённого результата",
@@ -160,7 +164,7 @@ def create_agent_router(repository: Repository, agent: Agent) -> Router:
         ):
             await callback.answer("Выбор доступен в личном чате.")
             return
-        with suppress(TelegramAPIError, OSError):
+        with suppress(TelegramAPIError, ClientDecodeError, OSError):
             await callback.answer()
         try:
             _, raw, number = callback.data.split(":", 2)

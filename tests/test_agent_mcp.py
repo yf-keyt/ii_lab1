@@ -7,6 +7,7 @@ from mcp import StdioServerParameters
 from app import agent_mcp
 from app.access_policy import LAB2_ACCESS
 from app.agent_mcp import MCPTools, ReadCall
+from app.health import Observation
 from app.mcp_client import Catalog, DiscoveryError
 from app.mcp_server import TOOLS
 from app.tool_contracts import ToolDataError
@@ -23,10 +24,12 @@ async def test_catalog_cache_expires_and_recovers_after_disconnect(monkeypatch, 
         ]
     )
     monkeypatch.setattr(agent_mcp, "discover_stdio", discovery)
-    client = MCPTools(StdioServerParameters(command="unused"))
+    status = Observation()
+    client = MCPTools(StdioServerParameters(command="unused"), observation=status)
     assert [tool.name for tool in (await client.catalog()).tools] == ["get_weather"]
     await client.catalog()
     assert discovery.await_count == 1
+    assert status.snapshot() == "ok"
 
     clock.now += 16
     with pytest.raises(DiscoveryError):
@@ -36,12 +39,14 @@ async def test_catalog_cache_expires_and_recovers_after_disconnect(monkeypatch, 
     assert "Тестовый сбой соединения" not in caplog.text
     assert "DiscoveryError" in caplog.text
     assert discovery.await_count == 2
+    assert status.snapshot() == "unavailable"
     clock.now += 4
     assert [tool.name for tool in (await client.catalog()).tools] == [
         "get_schedule",
         "add_reminder",
         "search_materials",
     ]
+    assert status.snapshot() == "ok"
 
 
 async def test_transport_rejects_writes_and_oversized_batches(monkeypatch):

@@ -6,7 +6,7 @@ from contextlib import suppress
 
 import asyncpg
 from aiogram import Dispatcher
-from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
+from aiogram.exceptions import ClientDecodeError, TelegramAPIError, TelegramUnauthorizedError
 from aiohttp import ClientSession
 
 from app.agent import Agent
@@ -174,6 +174,7 @@ async def supervise(settings):
             raise
         except (
             TelegramAPIError,
+            ClientDecodeError,
             OSError,
             asyncpg.PostgresError,
             asyncpg.InterfaceError,

@@ -5,7 +5,7 @@ from contextlib import suppress
 from uuid import UUID
 
 from aiogram import BaseMiddleware, F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import ClientDecodeError, TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from pydantic import ValidationError
@@ -108,10 +108,10 @@ def create_notifications_router(service: Notifications) -> Router:
             if not 1 <= index <= MAX_CITY_CHOICES or number != str(index):
                 raise ValueError
         except ValueError:
-            with suppress(TelegramAPIError, OSError):
+            with suppress(TelegramAPIError, ClientDecodeError, OSError):
                 await callback.answer(CITY_EXPIRED)
             return Reply.text(CITY_EXPIRED)
-        with suppress(TelegramAPIError, OSError):
+        with suppress(TelegramAPIError, ClientDecodeError, OSError):
             await callback.answer()
         target = Destination(callback.bot.id, callback.from_user.id, message.chat.id)
         try:

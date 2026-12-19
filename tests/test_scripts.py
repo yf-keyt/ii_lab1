@@ -349,6 +349,7 @@ def test_deploy_uploads_secrets_only_over_ssh_stdin(tmp_path, monkeypatch):
     # Act
     deployment.deploy({}, settings)
     # Assert
+    assert calls[-1][0].endswith("python -m app.healthcheck --ready")
     assert all("secret-token" not in command for command, _ in calls)
     env_payload = next(
         kw["input_text"] for cmd, kw in calls if "course-env.pending" in cmd and "base64" in cmd

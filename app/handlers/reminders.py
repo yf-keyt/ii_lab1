@@ -8,7 +8,7 @@ from uuid import UUID
 
 import asyncpg
 from aiogram import F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import ClientDecodeError, TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
@@ -145,7 +145,9 @@ def create_reminder_router(
         return proposal_reply(proposal)
 
     @router.callback_query(F.data.startswith("remind:"))
-    async def reminder_callback(callback: CallbackQuery, event_update: Update) -> Reply | None:
+    async def reminder_callback(
+        callback: CallbackQuery, event_update: Update, work=None
+    ) -> Reply | None:
         message = callback.message
         if (
             not isinstance(message, Message)
@@ -154,7 +156,7 @@ def create_reminder_router(
         ):
             await callback.answer("Подтверждение доступно в личном чате.")
             return
-        with suppress(TelegramAPIError, OSError):
+        with suppress(TelegramAPIError, ClientDecodeError, OSError):
             await callback.answer()
         started, timer = datetime.now(UTC), time.monotonic()
         owner = RequestOwner(callback.bot.id, callback.from_user.id, event_update.update_id)
@@ -199,6 +201,10 @@ def create_reminder_router(
                 verification=verified,
                 outcome="unavailable",
                 reason="reminder_unavailable",
+            )
+        if invoked and work and work.health:
+            work.health.mcp.record(
+                "unavailable" if decision.reason == "reminder_unavailable" else "ok"
             )
         await record(owner, started, timer, decision)
         return Reply.text(reply)

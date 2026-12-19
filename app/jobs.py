@@ -4,7 +4,7 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
+from aiogram.exceptions import ClientDecodeError, TelegramAPIError, TelegramUnauthorizedError
 from aiogram.methods import GetUpdates
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
@@ -30,7 +30,7 @@ async def poll(bot: Bot, inbox):
             )
         except TelegramUnauthorizedError:
             raise
-        except TelegramAPIError as exc:
+        except (TelegramAPIError, ClientDecodeError, OSError) as exc:
             logger.warning("poll_error kind=%s", type(exc).__name__)
             await asyncio.sleep(max(delay, getattr(exc, "retry_after", 0)))
             delay = min(15, delay * 2)
@@ -138,6 +138,8 @@ class Inbox:
                         list(self.active),
                         limit - len(self.active),
                     )
+                    if self.stopping:
+                        break
                     for row in rows:
                         owner = row["owner_id"]
                         self.active.add(owner)
