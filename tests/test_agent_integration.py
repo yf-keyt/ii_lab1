@@ -1,5 +1,7 @@
+import json
 import os
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -29,7 +31,15 @@ pytestmark = [
 ]
 
 
-async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(database):
+@pytest.fixture
+def archived_schedule():
+    directory = Path(__file__).resolve().parents[1] / "docs/evaluation"
+    return json.loads((directory / "lab2-run-2026-12-19.json").read_bytes())
+
+
+async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(
+    database, archived_schedule
+):
     settings, *_ = database
     async with await create_pool(settings) as pool:
         repository = Repository(pool, settings)
@@ -79,6 +89,24 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
             ]
 
         try:
+            # The failed run stores only the outcome. Use synthetic prose, then
+            # replay the real tool proposal from the earlier successful run.
+            case = archived_schedule["cases"]["schedule_3"]
+            (proposal,) = case["proposed_calls"]
+            agent.clock = lambda: datetime.fromisoformat(archived_schedule["conditions"]["now"])
+            client.complete_with_tools.side_effect = [
+                Completion("Вероятно, занятий не будет.", {}, "stop"),
+                ToolCallCompletion((ToolCall("sun", **proposal),), None, {}),
+                Completion('{"order":"original"}', {}, "stop"),
+            ]
+            response = (await send(case["query"], owner=43, update=9))[0].text
+            assert "2026-10-18" in response and "Занятий нет." in response
+            assert "TEST-01" in response and "Вероятно" not in response
+            why = (await send("/why", owner=43, update=10))[0].text
+            assert "get_schedule" in why and "2026-10-18" in why
+            assert await pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+            assert await pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+            agent.clock = lambda: datetime.now(UTC)
             assert (await send("/why"))[0].text == "Решений по вашим запросам пока нет."
             tools = (await send("/tools"))[0].text
             assert "Текущая погода Open-Meteo" in tools

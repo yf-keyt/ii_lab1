@@ -45,7 +45,13 @@ from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.prompts import PROMPTS, contains_instruction
 from app.reminder_time import ReminderText, zone_for
 from app.reminders import Proposal, ReminderActions
-from app.request_time import checked_time, mentions_time, relative_days, time_evidence
+from app.request_time import (
+    checked_time,
+    mentions_time,
+    relative_days,
+    schedule_hint,
+    time_evidence,
+)
 from app.routing import (
     cancellation,
     discussion,
@@ -293,6 +299,15 @@ class Agent:
             f"Время запроса: {local_now.isoformat()}. Зона пользователя: {zone or 'не задана'}.\n"
             f"Только для расписания сегодня {school_day} ({settings.schedule_timezone})."
         )
+        hint = None
+        if services == {"get_schedule"} and "get_schedule" in offered:
+            hint = schedule_hint(request, school_day)
+            if hint:
+                prompt += (
+                    f"\nОтносительная дата занятий соответствует {hint}. "
+                    "Если спрашивают о занятиях на этот день, предложи get_schedule "
+                    "с этой датой без дополнительного вопроса."
+                )
         followup = []
         if state.pending:
             followup = [
@@ -311,7 +326,15 @@ class Agent:
         context[-1:-1] = followup
         answer = await self.dialogue.client.complete_with_tools(context, temperature, tools)
         if isinstance(answer, Completion):
-            result = await self._text_decision(answer.text, context, temperature, offered)
+            result = self._parse_decision(answer.text)
+            if hint and (result is None or result.action == "clarify"):
+                # The usual prose recovery cannot select a tool. Give the model
+                # one read-only choice, without exposing the untrusted draft.
+                return await self._retry_schedule(
+                    session, owner, request, context, tools, temperature, hint.isoformat()
+                )
+            if result is None:
+                result = await self._recover_text(answer.text, context, temperature, offered)
             if result.action == "unavailable" or services - offered:
                 return AgentReply(ERROR_MESSAGES["mcp_unavailable"], _reason("mcp_unavailable"))
             rendered = _safe_content(result.message, prompt)
@@ -385,7 +408,39 @@ class Agent:
             requests = tuple(self._read_call(call) for call in calls)
         return await self._read(session, owner, request, requests, calls, temperature)
 
-    async def _text_decision(self, answer, context, temperature, offered) -> TextDecision:
+    async def _retry_schedule(
+        self, session, owner, request, context, tools, temperature, day: str
+    ) -> AgentReply:
+        allowed = tuple(t for t in tools if t.name == "get_schedule")
+        # Replace the longer study prompt. Keep history and pending clarification intact.
+        prompt = (
+            "Календарная дата из запроса в зоне расписания "
+            f"{self.dialogue.settings.schedule_timezone} — {day}. "
+            "Если пользователь запрашивает занятия на эту дату, вызови get_schedule "
+            "один раз. Не сообщай данные самостоятельно. При сомнениях задай вопрос."
+        )
+        messages = [{"role": "system", "content": prompt}, *context[1:]]
+        if message_cost(messages) + field_cost(tool_options_for(allowed)) > (
+            self.dialogue.settings.history_max_tokens
+        ):
+            raise InputTooLong
+        retry = await self.dialogue.client.complete_with_tools(messages, temperature, allowed)
+        if isinstance(retry, Completion):
+            return AgentReply(
+                f"Не удалось проверить расписание на {day}. Повторите запрос с точной датой.",
+                _reason("ungrounded"),
+            )
+        if (
+            len(retry.calls) != 1
+            or retry.calls[0].name != "get_schedule"
+            or retry.calls[0].arguments != {"date": day}
+        ):
+            return AgentReply(ERROR_MESSAGES["invalid_arguments"], _reason("invalid_arguments"))
+        read = self._read_call(retry.calls[0])
+        return await self._read(session, owner, request, (read,), retry.calls, temperature)
+
+    @staticmethod
+    def _parse_decision(answer: str) -> TextDecision | None:
         value = answer.strip()
         lines = value.splitlines()
         if len(lines) >= 3 and lines[0] in {"```json", "```"} and lines[-1] == "```":
@@ -393,8 +448,9 @@ class Agent:
         try:
             return TextDecision.model_validate_json(value)
         except ValidationError:
-            pass
+            return None
 
+    async def _recover_text(self, answer, context, temperature, offered) -> TextDecision:
         # A provider may return prose despite the requested schema. A local forced
         # function recovers the decision without exposing any MCP tool for execution.
         names = ", ".join(sorted(offered)) or "нет"

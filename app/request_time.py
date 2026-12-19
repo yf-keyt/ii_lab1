@@ -1,4 +1,4 @@
-"""Verify time evidence in user messages before proposing a reminder."""
+"""Calendar evidence for schedule reads and reminder proposals."""
 
 import re
 from datetime import UTC, date, datetime, time, timedelta
@@ -82,6 +82,25 @@ def relative_days(text: str, today: date) -> list[date]:
         elif word in _WEEK:
             days.append(today + timedelta(days=(_WEEK[word] - today.weekday()) % 7 or 7))
     return days
+
+
+def schedule_hint(text: str, today: date) -> date | None:
+    """Only hint one relative day, never resolve a bare or qualified weekday by guess."""
+    value = text.casefold()
+    words = re.findall(r"\w+", value)
+    if any(c.isdecimal() for c in value) or any(
+        word in {"или", "кроме", "не", "через", "до", "после", "каждый", "каждую", "каждое"}
+        or word.startswith(("недел", "месяц"))
+        for word in words
+    ):
+        return None
+    for i, word in enumerate(words):
+        if word in _WEEK and (
+            i == 0 or words[i - 1] not in {"ближайший", "ближайшую", "ближайшее"}
+        ):
+            return None
+    days = relative_days(value, today)
+    return days[0] if len(days) == 1 else None
 
 
 def _day(text: str, today: date) -> date | None:
