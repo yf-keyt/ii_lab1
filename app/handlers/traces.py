@@ -7,7 +7,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
-from app.formatting import split_answer
+from app.replies import Reply, deliver_direct
 from app.tracing import DB_ERRORS, TraceStore
 
 TRACE_MISSING = "Трасса не найдена."
@@ -47,10 +47,12 @@ def _format(rows) -> str:
 
 def create_trace_router(store: TraceStore) -> Router:
     router = Router(name="traces")
+    router.message.middleware(deliver_direct)
+    router.callback_query.middleware(deliver_direct)
     router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot, F.text)
 
     @router.message(Command("trace"))
-    async def trace_command(message: Message, command: CommandObject) -> None:
+    async def trace_command(message: Message, command: CommandObject) -> Reply | None:
         value = (command.args or "last").strip()
         trace_id = None
         if value != "last":
@@ -59,17 +61,13 @@ def create_trace_router(store: TraceStore) -> Router:
                 if str(trace_id) != value.lower():
                     raise ValueError
             except ValueError:
-                await message.answer(TRACE_USAGE, parse_mode=None)
-                return
+                return Reply.text(TRACE_USAGE)
         try:
             rows = await store.read(message.bot.id, message.from_user.id, trace_id)
         except DB_ERRORS:
-            await message.answer("Трассировка сейчас недоступна.", parse_mode=None)
-            return
+            return Reply.text("Трассировка сейчас недоступна.")
         if not rows:
-            await message.answer(TRACE_MISSING, parse_mode=None)
-            return
-        for part in split_answer(_format(rows)):
-            await message.answer(part, parse_mode=None)
+            return Reply.text(TRACE_MISSING)
+        return Reply.text(_format(rows))
 
     return router

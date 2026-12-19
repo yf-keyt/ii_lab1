@@ -24,6 +24,9 @@ class AgentReply:
     truncated: bool = False
     facts: Facts = field(default_factory=EmptyFacts)
     executed: tuple[str, ...] = ()
+    source: str | None = None
+    language: str | None = None
+    clarification: bool = False
 
 
 def failure_decision(code: str, *, tool: str | None = None, argument: str = "") -> Decision:

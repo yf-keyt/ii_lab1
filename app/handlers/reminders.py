@@ -2,11 +2,13 @@
 
 import logging
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from uuid import UUID
 
 import asyncpg
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
@@ -15,18 +17,19 @@ from app.agent_audit import Decision, RequestOwner, save_decision
 from app.reminder_client import ReminderMCPClient
 from app.reminder_time import local_label, zone_for
 from app.reminders import Proposal, ReminderActions
+from app.replies import Reply, deliver_direct
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError
 
 DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 logger = logging.getLogger(__name__)
 
 
-async def show_proposal(message: Message, proposal: Proposal) -> None:
-    await message.answer(
+def proposal_reply(proposal: Proposal) -> Reply:
+    return Reply.text(
         f"Напоминание: {proposal.text}\n"
         f"Время: {local_label(proposal.remind_at, proposal.timezone)}",
-        parse_mode=None,
-        reply_markup=InlineKeyboardMarkup(
+        confirmation=proposal.id,
+        markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
@@ -45,6 +48,8 @@ def create_reminder_router(
     actions: ReminderActions, writer: ReminderMCPClient, audit_pool: asyncpg.Pool | None = None
 ) -> Router:
     router = Router(name="reminders")
+    router.message.middleware(deliver_direct)
+    router.callback_query.middleware(deliver_direct)
     router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot)
 
     async def record(
@@ -60,7 +65,7 @@ def create_reminder_router(
             logger.warning("reminder audit unavailable")
 
     @router.message(Command("timezone"))
-    async def timezone_command(message: Message, command: CommandObject) -> None:
+    async def timezone_command(message: Message, command: CommandObject) -> Reply:
         name = (command.args or "").strip()
         try:
             if name:
@@ -75,18 +80,25 @@ def create_reminder_router(
             reply = str(exc)
         except DB_ERRORS:
             reply = "Не удалось получить или сохранить часовой пояс. Попробуйте позже."
-        await message.answer(reply, parse_mode=None)
+        return Reply.text(reply)
 
     @router.message(Command("remind"))
-    async def remind(message: Message, command: CommandObject, event_update: Update) -> None:
+    async def remind(
+        message: Message, command: CommandObject, event_update: Update
+    ) -> Reply | None:
         started, timer = datetime.now(UTC), time.monotonic()
         owner = RequestOwner(message.bot.id, message.from_user.id, event_update.update_id)
         requested_at, separator, text = (command.args or "").partition("|")
         if not separator:
-            await message.answer(
-                "Формат: /remind YYYY-MM-DDTHH:MM | текст напоминания", parse_mode=None
+            await record(
+                owner,
+                started,
+                timer,
+                Decision(
+                    "refused", verification="failed", outcome="rejected", reason="remind_format"
+                ),
             )
-            return
+            return Reply.text("Формат: /remind YYYY-MM-DDTHH:MM | текст напоминания")
         try:
             proposal = await actions.prepare(
                 message.bot.id,
@@ -113,11 +125,9 @@ def create_reminder_router(
                     reason=exc.code,
                 ),
             )
-            await message.answer(str(exc), parse_mode=None)
-            return
+            return Reply.text(str(exc))
         except DB_ERRORS:
-            await message.answer("Не удалось подготовить напоминание. Попробуйте позже.")
-            return
+            return Reply.text("Не удалось подготовить напоминание. Попробуйте позже.")
 
         await record(
             owner,
@@ -132,10 +142,10 @@ def create_reminder_router(
                 "confirmation",
             ),
         )
-        await show_proposal(message, proposal)
+        return proposal_reply(proposal)
 
     @router.callback_query(F.data.startswith("remind:"))
-    async def reminder_callback(callback: CallbackQuery, event_update: Update) -> None:
+    async def reminder_callback(callback: CallbackQuery, event_update: Update) -> Reply | None:
         message = callback.message
         if (
             not isinstance(message, Message)
@@ -144,7 +154,8 @@ def create_reminder_router(
         ):
             await callback.answer("Подтверждение доступно в личном чате.")
             return
-        await callback.answer()
+        with suppress(TelegramAPIError, OSError):
+            await callback.answer()
         started, timer = datetime.now(UTC), time.monotonic()
         owner = RequestOwner(callback.bot.id, callback.from_user.id, event_update.update_id)
         invoked = ()
@@ -155,8 +166,7 @@ def create_reminder_router(
                 raise ValueError
             action_id = UUID(hex=raw_id)
         except (ValueError, AttributeError):
-            await message.answer(ERROR_MESSAGES["confirmation_denied"])
-            return
+            return Reply.text(ERROR_MESSAGES["confirmation_denied"])
         try:
             grant = await actions.decide(
                 callback.bot.id, callback.from_user.id, action_id, confirm=choice == "yes"
@@ -191,6 +201,6 @@ def create_reminder_router(
                 reason="reminder_unavailable",
             )
         await record(owner, started, timer, decision)
-        await message.answer(reply, parse_mode=None)
+        return Reply.text(reply)
 
     return router

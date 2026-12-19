@@ -117,7 +117,8 @@ async def test_schedule_week_dispatches_one_verified_resource_call(harness):
     )
     agent.mcp.read.assert_not_awaited()
     model.complete_with_tools.assert_awaited_once()
-    session.save_turn.assert_awaited_once()
+    session.save_turn.assert_not_awaited()
+    assert reply.source == "Покажи расписание на эту неделю."
 
 
 @pytest.mark.parametrize(

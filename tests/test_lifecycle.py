@@ -8,32 +8,32 @@ from app.config import Settings
 from app.health import HealthState, start_health_server
 
 
-async def test_handler_cancellation_completes_before_tracker_close_returns():
-    from app.lifecycle import TaskTracker
+@pytest.mark.parametrize("expires", [True, False])
+async def test_drain_commits_or_cancels_before_close(expires):
+    from app.lifecycle import drain
 
-    tracker = TaskTracker()
-    entered = asyncio.Event()
-    cleaned_up = asyncio.Event()
+    stop, started, cleaned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    inbox = Mock(stop=stop.set)
 
-    async def handler(event, data):
-        entered.set()
+    async def work():
+        started.set()
         try:
-            await asyncio.Event().wait()
+            await stop.wait()
+            if expires:
+                await asyncio.Event().wait()
         finally:
-            cleaned_up.set()
+            cleaned.set()
 
-    task = asyncio.create_task(tracker(handler, None, {}))
-    await entered.wait()
-    await tracker.close()
-    assert task.cancelled()
-    assert cleaned_up.is_set()
-    assert not tracker.tasks
-    assert await tracker(AsyncMock(side_effect=AssertionError), None, {}) is None
+    task = asyncio.create_task(work())
+    await started.wait()
+    await drain(inbox, task, 0.02 if expires else 1)
+    assert task.done() and task.cancelled() is expires
+    assert stop.is_set() and cleaned.is_set()
 
 
 async def test_http_health_returns_503_then_200(unused_tcp_port):
     # Arrange
-    pool = Mock(fetchval=AsyncMock(return_value=1))
+    pool = Mock(fetchval=AsyncMock(return_value=True))
     state = HealthState(pool=pool)
     runner = await start_health_server(state, unused_tcp_port)
     task = asyncio.create_task(asyncio.Event().wait())
@@ -42,14 +42,29 @@ async def test_http_health_returns_503_then_200(unused_tcp_port):
             # Act / Assert
             async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
                 assert response.status == 503
-            state.initialized, state.polling_task = True, task
-            async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
+            from time import monotonic
+
+            state.initialized, state.polling_task, state.worker = True, task, task
+            state.notifications = task
+            state.polling.last_success_at = monotonic()
+            url = f"http://127.0.0.1:{unused_tcp_port}"
+            async with session.get(url + "/ready") as response:
                 assert response.status == 200
-                assert await response.json() == {
-                    "status": "ok",
-                    "database": "ok",
-                    "polling": "running",
-                }
+                assert (await response.json())["workers"] == "running"
+            async with session.get(url + "/health") as response:
+                assert response.status == 503
+                assert (await response.json())["status"] == "unverified"
+            for observation in (state.llm, state.answer, state.delivery, state.mcp):
+                observation.record("ok")
+            async with session.get(url + "/health") as response:
+                assert response.status == 200
+                assert (await response.json())["status"] == "ok"
+            state.llm.record("quota")
+            async with session.get(url + "/health") as response:
+                assert response.status == 503
+                assert (await response.json())["llm"] == "quota"
+            async with session.get(url + "/ready") as response:
+                assert response.status == 200
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -62,6 +77,7 @@ async def test_telegram_failure_closes_pool_and_session(monkeypatch):
 
     pool = Mock(close=AsyncMock())
     bot = Mock(
+        id=1,
         get_me=AsyncMock(side_effect=ConnectionError("proxy offline")),
         session=Mock(close=AsyncMock()),
     )
@@ -127,3 +143,99 @@ async def test_http_proxy_receives_connect_and_failure_has_no_direct_fallback(un
         await bot.session.close()
         server.close()
         await server.wait_closed()
+
+
+async def test_no_offset_ack_on_failed_persistence():
+    from aiogram.exceptions import TelegramUnauthorizedError
+    from aiogram.methods import GetUpdates
+
+    from app.jobs import poll
+
+    batch = [Mock(update_id=40), Mock(update_id=42)]
+    stop = TelegramUnauthorizedError(GetUpdates(), "stop")
+    for fails in (True, False):
+        bot = AsyncMock(side_effect=[batch, stop])
+        inbox = AsyncMock()
+        if fails:
+            inbox.ingest.side_effect = ConnectionError()
+        with pytest.raises(ConnectionError if fails else TelegramUnauthorizedError):
+            await poll(bot, inbox)
+        inbox.ingest.assert_awaited_once_with(batch)
+        assert [c.args[0].offset for c in bot.await_args_list] == ([None] if fails else [None, 43])
+
+
+async def test_stale_polling_timeout_and_recovery(monkeypatch):
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import GetUpdates, SendMessage
+
+    from app import telegram
+
+    monitor = telegram.PollingMonitor()
+    request = AsyncMock(return_value=[])
+    assert not monitor.available
+    await monitor(request, None, GetUpdates())
+    assert monitor.available
+    monitor.last_success_at -= 26
+    await monitor(request, None, SendMessage(chat_id=41, text="message"))
+    assert not monitor.available
+    monkeypatch.setattr(telegram, "POLL_REQUEST_TIMEOUT", 0)
+
+    async def hang(*args):
+        await asyncio.Event().wait()
+
+    with pytest.raises(TelegramNetworkError):
+        await monitor(hang, None, GetUpdates())
+    assert monitor.last_success_at is None
+    await monitor(request, None, GetUpdates())
+    assert monitor.available
+    with pytest.raises(ConnectionError):
+        await monitor(AsyncMock(side_effect=ConnectionError), None, GetUpdates())
+    assert not monitor.available
+
+
+async def test_health_expiry_worker_loss_and_recovery():
+    from time import monotonic
+
+    from app.health import health_result
+
+    h = HealthState(
+        pool=Mock(fetchval=AsyncMock(return_value=True)),
+        initialized=True,
+        worker=asyncio.current_task(),
+        notifications=asyncio.current_task(),
+        polling_task=asyncio.current_task(),
+    )
+    h.polling.last_success_at = monotonic()
+    for item in (h.answer, h.llm, h.mcp, h.delivery):
+        item.record("ok")
+    h.llm.at -= 901
+    status, body = await health_result(h)
+    assert (status, body["status"], body["llm"]) == (503, "unverified", "stale")
+    h.llm.record("ok")
+    assert (await health_result(h))[0] == 200
+    h.worker = None
+    assert (await health_result(h, readiness=True))[0] == 503
+
+
+@pytest.mark.parametrize("ready,code", [(True, 200), (False, 200), (False, 503)])
+def test_diagnostics_cli_selects_probe_and_filters_unknown_fields(monkeypatch, ready, code, capsys):
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from app import healthcheck
+
+    monkeypatch.setattr("sys.argv", ["healthcheck"] + (["--ready"] if ready else []))
+    monkeypatch.setattr(healthcheck.Settings, "load", Mock(return_value=Mock(health_port=8888)))
+    client = Mock()
+    monkeypatch.setattr(healthcheck, "build_opener", Mock(return_value=client))
+    if code == 503:
+        body = BytesIO(b'{"status":"unverified","raw":"secret"}')
+        client.open.side_effect = HTTPError("local", 503, "error", {}, body)
+    else:
+        client.open.return_value = BytesIO(b'{"status":"ok","raw":"secret"}')
+    assert healthcheck.main() == int(code != 200)
+    url = "http://127.0.0.1:8888/" + ("ready" if ready else "health")
+    client.open.assert_called_once_with(url, timeout=5)
+    result = capsys.readouterr().out
+    assert "secret" not in result
+    assert ("подтверждены" in result) == (not ready and code == 200)

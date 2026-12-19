@@ -56,12 +56,12 @@ async def install(pool, steps):
     )
 
 
-@pytest.mark.parametrize("version", [6, 7, 8, 9])
+@pytest.mark.parametrize("version", [6, 7, 8, 9, 12])
 async def test_two_upgrades_converge_without_losing_state(database, lab2, version):
     settings, *_ = database
     async with await create_pool(settings) as a, await create_pool(settings) as b:
-        old_lab3 = version == 9
-        await install(a, migrate._load_migrations()[:9] if old_lab3 else lab2[:version])
+        old_lab3 = version >= 9
+        await install(a, migrate._load_migrations()[:version] if old_lab3 else lab2[:version])
         if old_lab3:
             await a.execute(
                 """INSERT INTO notification_preferences
@@ -79,7 +79,7 @@ async def test_two_upgrades_converge_without_losing_state(database, lab2, versio
         )
         await migrate.migrate(a)
         rows = await a.fetch("SELECT * FROM schema_migrations ORDER BY version")
-        assert len(rows) == 12
+        assert len(rows) == len(migrate.MIGRATION_FILES)
         assert [(r["version"], r["checksum"]) for r in rows] == [
             (m.version, m.checksum) for m in migrate._load_migrations()
         ]

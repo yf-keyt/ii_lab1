@@ -11,9 +11,10 @@ from app.agent import Agent
 from app.agent_audit import RequestOwner
 from app.context import InputTooLong
 from app.dialogue import Dialogue
-from app.formatting import render_answer
-from app.handlers.agent import show_reply
+from app.formatting import FormattedChunk
+from app.handlers.agent import format_reply
 from app.llm import LLMError
+from app.replies import Reply
 from app.storage import BusyError, Repository
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,8 @@ START_TEXT = (
     "/translate — перевод, например «Скажи по-французски: до завтра»\n"
     "/review — проверка кода\n"
     "/settings — настройки; /settings 0.3 — изменить temperature\n"
-    "/reset — очистить историю\n"
+    "/retry — доставить сохранённый ответ без новой генерации\n"
+    "/reset — сбросить историю, язык и неподтверждённые предложения\n"
     "/timezone Europe/Moscow — задать часовой пояс\n"
     "/remind YYYY-MM-DDTHH:MM | текст — подготовить напоминание\n"
     "/tools — доступные инструменты; /why — последнее решение\n"
@@ -42,112 +44,142 @@ ERRORS = {
 }
 
 
+TEMPERATURES = {"0.0": 0.0, "0.3": 0.3, "0.7": 0.7, "1.0": 1.0}
+
+
 def create_router(repository: Repository, dialogue: Dialogue, agent: Agent | None = None) -> Router:
     router = Router(name="assistant")
     router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot, F.text)
 
-    async def handle(message: Message, action, *, typing: bool = False) -> None:
+    @router.message.middleware()
+    async def dispatch(handler, message, data):
+        async def produce():
+            try:
+                return await handler(message, data)
+            except InputTooLong:
+                return Reply.text("Сообщение слишком длинное для контекста. Сократите его.")
+            except LLMError as error:
+                if work and work.health:
+                    work.health.llm.record(error.kind)
+                return Reply.text(ERRORS[error.kind])
+
+        work = data.get("work")
+        command = data.get("command")
+        if (
+            command
+            and command.command == "settings"
+            and command.args
+            and command.args.strip() not in TEMPERATURES
+        ):
+            error = Reply.text("Допустимые значения: /settings 0.0, 0.3, 0.7 или 1.0.")
+            if work:
+                return error
+            await error.send_part(message.bot, message.chat.id, 0)
+            return
+        if work:
+            data["session"] = work.session
+            return await produce()
+
+        # Direct Dispatcher entry point. Production polling already owns the session.
         try:
             async with repository.session(message.from_user.id) as session:
-                if typing:
-                    async with ChatActionSender(
-                        bot=message.bot, chat_id=message.chat.id, action=ChatAction.TYPING
-                    ):
-                        await action(session)
-                else:
-                    await action(session)
+                data["session"] = session
+                reply = await produce()
+                for index in range(len(reply.parts)):
+                    await reply.send_part(message.bot, message.chat.id, index)
+                await reply.commit_turn(session)
         except BusyError:
             await message.answer("Предыдущий запрос ещё обрабатывается. Повторите позже.")
-        except InputTooLong:
-            await message.answer("Сообщение слишком длинное для контекста. Сократите его.")
-        except LLMError as exc:
-            await message.answer(ERRORS[exc.kind])
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
             logger.error("storage_operation_failed")
             await message.answer("Не удалось обработать запрос. Попробуйте позже.")
 
     @router.message(CommandStart())
-    async def start(message: Message) -> None:
-        await message.answer(START_TEXT, parse_mode=None)
+    async def start(message: Message):
+        return Reply.text(START_TEXT)
 
-    async def respond(message: Message, session, request: str, event_update: Update) -> None:
-        if agent:
-            owner = RequestOwner(message.bot.id, message.from_user.id, event_update.update_id)
-            await show_reply(message, await agent.respond(session, owner, request))
-            return
-        preferences = await session.preferences()
-        answer = await dialogue.respond(session, request)
-        for part in render_answer(answer.text, markdown=preferences.mode != "translate"):
-            await message.answer(part.text, entities=part.entities, parse_mode=None)
-        if answer.finish_reason == "length":
-            await message.answer("Ответ достиг лимита генерации. Можно попросить продолжить.")
+    async def respond(message, session, request, event_update, work):
+        async with ChatActionSender(
+            bot=message.bot, chat_id=message.chat.id, action=ChatAction.TYPING
+        ):
+            if agent:
+                owner = RequestOwner(message.bot.id, message.from_user.id, event_update.update_id)
+                result = await agent.respond(session, owner, request)
+                if work and work.health:
+                    if result.decision.reason in {"mcp_unavailable", "mcp_invalid_result"}:
+                        work.health.mcp.record("unavailable")
+                    elif result.decision.action == "read" and result.decision.outcome == "ok":
+                        work.health.mcp.record("ok")
+                return format_reply(result)
+            preferences = await session.preferences()
+            answer, language = await dialogue.generate(session, request)
+            return Reply.text(
+                answer.text,
+                source=request,
+                language=language,
+                markdown=preferences.mode != "translate",
+                truncated=answer.finish_reason == "length",
+            )
 
     @router.message(Command("study", "translate", "review"))
-    async def mode(message: Message, command: CommandObject, event_update: Update) -> None:
-        request = command.args if command.command == "translate" else None
-
-        async def action(session):
-            changed = (await session.preferences()).mode != command.command
+    async def mode(
+        message: Message, command: CommandObject, event_update: Update, session, work=None
+    ):
+        target = command.command
+        request = command.args if target == "translate" else None
+        changed = (await session.preferences()).mode != target
+        if changed:
+            await session.set_mode(target)
+        notice = f"Режим: /{target}. История " + ("очищена." if changed else "сохранена.")
+        if request:
+            reply = await respond(message, session, request, event_update, work)
             if changed:
-                await session.set_mode(command.command)
-            if changed or not request:
-                status = "очищена" if changed else "сохранена"
-                await message.answer(
-                    f"Режим: /{command.command}. История {status}.", parse_mode=None
-                )
-            if request:
-                await respond(message, session, request, event_update)
-            elif command.command == "translate":
-                await message.answer(
+                reply.parts.insert(0, FormattedChunk(notice, []))
+            return reply
+        reply = Reply.text(notice)
+        if target == "translate":
+            reply.parts.append(
+                FormattedChunk(
                     "Пришлите текст и пожелание о языке своими словами. "
-                    "Например, «Как сказать по-французски добрый день?»"
+                    "Например, «Как сказать по-французски добрый день?»",
+                    [],
                 )
-
-        await handle(message, action, typing=bool(request))
+            )
+        return reply
 
     @router.message(Command("reset"))
-    async def reset(message: Message) -> None:
-        async def action(session):
-            await session.reset()
-            await message.answer("История очищена. Режим и temperature сохранены.")
+    async def reset(message: Message, session):
+        await session.reset()
+        return Reply.text(
+            "История и язык перевода сброшены. Незавершённые предложения отменены. "
+            "Режим, temperature, часовой пояс и созданные напоминания сохранены."
+        )
 
-        await handle(message, action)
+    @router.message(Command("retry"))
+    async def retry(message: Message, work=None):
+        if work:
+            return await work.retry()
+        return Reply.text("Нет сохранённого ответа для повторной отправки.")
 
     @router.message(Command("settings"))
-    async def settings(message: Message, command: CommandObject) -> None:
-        choices = {"0.0": 0.0, "0.3": 0.3, "0.7": 0.7, "1.0": 1.0}
-        argument = command.args.strip() if command.args is not None else None
-        if argument is not None and argument not in choices:
-            await message.answer("Допустимые значения: /settings 0.0, 0.3, 0.7 или 1.0.")
-            return
-
-        async def action(session):
-            if argument is not None:
-                await session.set_temperature(choices[argument])
-            preferences = await session.preferences()
-            summary = (
-                f"Режим: /{preferences.mode}\nМодель: {dialogue.settings.llm_model}\n"
-                f"temperature: {preferences.temperature:.1f}"
-            )
-            if preferences.mode == "translate" and preferences.translation_language:
-                summary += f"\nЯзык перевода: {preferences.translation_language}."
-            await message.answer(summary, parse_mode=None)
-
-        await handle(message, action)
-
-    @router.message(F.text.startswith("/"))
-    async def unknown(message: Message) -> None:
-        await message.answer("Неизвестная команда. Список команд: /start.")
+    async def settings(message: Message, command: CommandObject, session):
+        if command.args:
+            await session.set_temperature(TEMPERATURES[command.args.strip()])
+        prefs = await session.preferences()
+        summary = (
+            f"Режим: /{prefs.mode}\nМодель: {dialogue.settings.llm_model}\n"
+            f"temperature: {prefs.temperature:.1f}"
+        )
+        if prefs.mode == "translate" and prefs.translation_language:
+            summary += f"\nЯзык перевода: {prefs.translation_language}."
+        return Reply.text(summary)
 
     @router.message(F.text)
-    async def text(message: Message, event_update: Update) -> None:
+    async def text(message: Message, event_update: Update, session, work=None):
         if not message.text.strip():
-            await message.answer("Отправьте непустое текстовое сообщение.")
-            return
-
-        async def action(session):
-            await respond(message, session, message.text, event_update)
-
-        await handle(message, action, typing=True)
+            return Reply.text("Отправьте непустое текстовое сообщение.")
+        if message.text.startswith("/"):
+            return Reply.text("Неизвестная команда. Список команд: /start.")
+        return await respond(message, session, message.text, event_update, work)
 
     return router

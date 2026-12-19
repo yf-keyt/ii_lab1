@@ -23,6 +23,7 @@ MIGRATION_FILES = (
     "010_clarifications.sql",
     "011_delivery.sql",
     "012_city_choices.sql",
+    "013_delivery_timestamp.sql",
 )
 
 # Versions 1–5 are common. Lab 2 later issued its own 6–8, with different SQL.
@@ -73,11 +74,11 @@ WITH required(tbl,kind,names) AS (VALUES
     ('agent_decisions','integer','duration_ms'),
     ('agent_decisions','text','action arguments verification outcome reason delivery?'),
     ('agent_decisions','text[]','tools'),
-    ('delivery_jobs','bigint','seq bot_id update_id owner_id message_id original_update?'),
+    ('delivery_jobs','bigint','seq bot_id update_id owner_id message_id original_update? chat_id?'),
     ('delivery_jobs','text','body? callback_id? state'),
     ('delivery_jobs','integer','part attempts'),
     ('delivery_jobs','jsonb','payload?'),
-    ('delivery_jobs','timestamptz','due created')
+    ('delivery_jobs','timestamptz','due created message_date?')
 )
 SELECT (SELECT array_agg(version ORDER BY version) FROM schema_migrations)
     = ARRAY(SELECT generate_series(1,$1::integer))

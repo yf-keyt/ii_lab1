@@ -12,11 +12,6 @@ class Dialogue:
         self.client = client
         self.settings = settings
 
-    async def respond(self, session: UserSession, text: str) -> Completion:
-        answer, language = await self.generate(session, text)
-        await session.save_turn(text, answer.text, language=language)
-        return answer
-
     async def generate(self, session: UserSession, text: str) -> tuple[Completion, str | None]:
         preferences = await session.preferences()
         translating = preferences.mode == "translate"

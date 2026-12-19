@@ -44,7 +44,7 @@ def test_startup_error_does_not_log_unfiltered_exception(monkeypatch, caplog):
 
     monkeypatch.setattr(main.Settings, "load", lambda *_: object())
     monkeypatch.setattr(main, "configure_logging", lambda *_: None)
-    monkeypatch.setattr(main, "run", failing)
+    monkeypatch.setattr(main, "supervise", failing)
     monkeypatch.setattr("sys.argv", ["bot"])
     assert main.main() == 1
     assert "PRIVATE_MARKER" not in caplog.text

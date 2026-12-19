@@ -165,10 +165,12 @@ class Agent:
             preferences = await session.preferences()
             if preferences.mode != "study":
                 with span("dialogue", "answer"):
-                    answer = await self.dialogue.respond(session, text)
+                    answer, language = await self.dialogue.generate(session, text)
                 reply = AgentReply(
                     answer.text,
                     Decision("respond", reason="mode"),
+                    source=text,
+                    language=language,
                     markdown=preferences.mode != "translate",
                     truncated=answer.finish_reason == "length",
                 )
@@ -223,6 +225,7 @@ class Agent:
             "timezone_mismatch",
         } and requested_services(request):
             await ask_again(session.connection, owner, state, request, reply.text)
+            reply = replace(reply, clarification=True)
         elif state.pending and not reply.proposal and reply.decision.outcome != "unavailable":
             await forget(session.connection, owner, state.pending)
         return reply
@@ -252,10 +255,10 @@ class Agent:
                     return AgentReply(
                         ERROR_MESSAGES["access_denied"], failure_decision("access_denied")
                     )
-                await session.save_turn(text, answer.text)
             return AgentReply(
                 answer.text,
                 Decision("respond"),
+                source=text,
                 markdown=True,
                 truncated=answer.finish_reason == "length",
             )
@@ -303,7 +306,7 @@ class Agent:
                 ERROR_MESSAGES["mcp_invalid_result"], failure_decision("mcp_invalid_result")
             )
         if outcome == "ok":
-            await session.save_turn(assignment.request.text, reply.text)
+            return replace(reply, source=assignment.request.text)
         return reply
 
     async def _route(
@@ -391,8 +394,7 @@ class Agent:
                 return AgentReply(
                     ERROR_MESSAGES["access_denied"], failure_decision("access_denied")
                 )
-            await session.save_turn(text, rendered)
-            return AgentReply(rendered, Decision("respond"), markdown=True)
+            return AgentReply(rendered, Decision("respond"), markdown=True, source=text)
 
         calls = answer.calls
         if not calls or any(call.name not in offered for call in calls):
@@ -588,8 +590,7 @@ class Agent:
         rendered = "\n\n".join(paragraphs)
         outcome = "clarify" if options else "failed" if failure_codes else "ok"
         reason = "ambiguous_city" if options else failure_codes[0] if failure_codes else "facts"
-        if outcome == "ok" and text and access.component is Component.LAB2:
-            await session.save_turn(text, rendered)
+        source = text if outcome == "ok" and text and access.component is Component.LAB2 else None
         facts: Facts = EmptyFacts()
         if access.component is Component.SCHEDULE and all(
             isinstance(item, DailySchedule) for item in models
@@ -603,6 +604,7 @@ class Agent:
             rendered,
             Decision("read", names, summary, "passed", outcome, reason),
             selection=options,
+            source=source,
             facts=facts,
             executed=names,
         )

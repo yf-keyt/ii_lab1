@@ -170,7 +170,7 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
     await send("На английский: привет")
     assert client.complete.call_args.args[0][0]["content"] == PROMPTS["translate"]
     assert client.complete.call_args.args[1] == 0.7
-    assert await send("/reset") == ["История очищена. Режим и temperature сохранены."]
+    assert "История и язык перевода сброшены" in (await send("/reset"))[0]
     assert repository.users[41].turns == []
     assert await repository.users[41].preferences() == Preferences("translate", 0.7)
     assert repository.users[42].turns == [Turn("Другая история", "Ответ")]

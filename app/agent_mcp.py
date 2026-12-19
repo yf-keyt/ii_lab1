@@ -84,20 +84,27 @@ class ReadCall:
 
 
 class MCPTools:
-    def __init__(self, server: StdioServerParameters):
+    def __init__(self, server: StdioServerParameters, *, observation=None):
+        self.observation = observation
         self.server = server
         self._catalog: Catalog | None = None
         self._expires = 0.0
         self._lock = asyncio.Lock()
         self._slots = asyncio.Semaphore(3)
 
+    def _record(self, status):
+        if self.observation:
+            self.observation.record(status)
+
     async def catalog(self) -> Catalog:
         async with self._lock:
             if time.monotonic() >= self._expires:
                 try:
                     self._catalog = await discover_stdio(self.server, timeout_seconds=5)
+                    self._record("ok")
                     self._expires = time.monotonic() + 15
                 except DiscoveryError as exc:
+                    self._record("unavailable")
                     self._catalog = None
                     self._expires = time.monotonic() + 3
                     logger.warning("MCP discovery unavailable: %s", type(exc).__name__)
@@ -116,12 +123,16 @@ class MCPTools:
         try:
             with anyio.fail_after(22):
                 async with self._slots:
-                    return await self._read(calls, access)
+                    value = await self._read(calls, access)
+                    self._record("ok")
+                    return value
         except ToolDataError as exc:
-            if exc.code == "mcp_unavailable":
+            if exc.code in {"mcp_unavailable", "mcp_invalid_result"}:
+                self._record("unavailable")
                 self._expires = 0
             raise
         except (MCPError, TimeoutError, OSError, ValueError, RuntimeError, ExceptionGroup):
+            self._record("unavailable")
             self._expires = 0
             logger.warning("MCP read unavailable")
             raise ToolDataError("mcp_unavailable") from None
@@ -177,12 +188,16 @@ class MCPTools:
         try:
             with anyio.fail_after(10):
                 async with self._slots:
-                    return await self._read_resource(uri, access)
+                    value = await self._read_resource(uri, access)
+                    self._record("ok")
+                    return value
         except ToolDataError as exc:
-            if exc.code == "mcp_unavailable":
+            if exc.code in {"mcp_unavailable", "mcp_invalid_result"}:
+                self._record("unavailable")
                 self._expires = 0
             raise
         except (MCPError, TimeoutError, OSError, ValueError, RuntimeError, ExceptionGroup):
+            self._record("unavailable")
             self._expires = 0
             raise ToolDataError("mcp_unavailable") from None
 
