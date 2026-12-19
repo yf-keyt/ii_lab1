@@ -72,7 +72,8 @@ async def save_weather_choice(
         """
         INSERT INTO weather_choices (id, bot_id, owner_id, city, location_ids, expires_at)
         VALUES ($1,$2,$3,$4,$5, clock_timestamp() + interval '5 minutes')
-        ON CONFLICT (bot_id, owner_id) DO UPDATE SET
+        ON CONFLICT (bot_id, owner_id, slot) DO UPDATE SET
+          labels = NULL, update_id = NULL,
           id = EXCLUDED.id, city = EXCLUDED.city, location_ids = EXCLUDED.location_ids,
           expires_at = EXCLUDED.expires_at
         """,
