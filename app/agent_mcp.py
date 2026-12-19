@@ -43,7 +43,8 @@ class ReadCall:
 
 
 class MCPTools:
-    def __init__(self, server: StdioServerParameters):
+    def __init__(self, server: StdioServerParameters, *, observation=None):
+        self.observation = observation
         self.server = server
         self._catalog: Catalog | None = None
         self._expires = 0.0
@@ -55,8 +56,12 @@ class MCPTools:
             if time.monotonic() >= self._expires:
                 try:
                     self._catalog = await discover_stdio(self.server, timeout_seconds=5)
+                    if self.observation:
+                        self.observation.record("ok")
                     self._expires = time.monotonic() + 15
                 except DiscoveryError as exc:
+                    if self.observation:
+                        self.observation.record("unavailable")
                     self._catalog = None
                     self._expires = time.monotonic() + 3
                     logger.warning("MCP discovery unavailable: %s", exc)

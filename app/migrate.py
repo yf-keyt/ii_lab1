@@ -15,7 +15,39 @@ MIGRATION_FILES = (
     "004_reminders.sql",
     "005_agent_audit.sql",
     "006_clarifications.sql",
+    "007_delivery.sql",
 )
+
+SCHEMA_CHECK = """
+SELECT (SELECT array_agg(version ORDER BY version) FROM schema_migrations)
+    = ARRAY[1,2,3,4,5,6,7]
+AND NOT EXISTS (
+    SELECT u.user_id,u.mode,u.temperature,u.translation_language,u.timezone,u.timezone_revision,
+           t.user_id,t.id,t.user_text,t.assistant_text,
+           c.owner_id,c.bot_id,c.update_id,c.request,c.question,c.expires_at,
+           p.id,p.bot_id,p.owner_id,p.update_id,p.text,p.remind_at,p.timezone,p.state,
+           p.expires_at,p.proof_hash,r.id,r.action_id,r.owner_id,r.text,r.remind_at,r.timezone,
+           w.bot_id,w.owner_id,w.id,w.city,w.location_ids,w.expires_at,
+           a.id,a.bot_id,a.owner_id,a.observed_at,a.duration_ms,a.action,a.tools,a.arguments,
+           a.verification,a.outcome,a.reason,a.delivery,a.update_id,
+           j.seq,j.bot_id,j.update_id,j.owner_id,j.body,j.message_id,j.created,j.due,
+           j.callback_id,j.state,j.attempts,j.part,j.payload,j.original_update
+    FROM assistant_users u,assistant_turns t,agent_clarifications c,pending_reminders p,
+         reminders r,weather_choices w,agent_decisions a,delivery_jobs j WHERE false
+)
+AND to_regprocedure('public.consume_reminder(uuid,text,text,timestamptz)') IS NOT NULL
+AND NOT EXISTS (
+    SELECT FROM (VALUES
+       ('delivery_jobs'::regclass,'UNIQUE (bot_id, update_id)'),
+       ('assistant_users'::regclass,'PRIMARY KEY (user_id)'),
+       ('reminders'::regclass,'UNIQUE (action_id)'),
+       ('pending_reminders'::regclass,'UNIQUE (bot_id, update_id)'),
+       ('agent_clarifications'::regclass,'PRIMARY KEY (bot_id, owner_id)')
+    ) AS required(tbl,definition)
+    WHERE NOT EXISTS (SELECT FROM pg_constraint
+                      WHERE conrelid=tbl AND pg_get_constraintdef(oid)=definition)
+)
+"""
 
 V2_COLUMNS = {
     ("assistant_users", "user_id"): ("bigint", False),
@@ -127,3 +159,10 @@ async def migrate(pool: asyncpg.Pool) -> None:
                 migration.version,
                 migration.checksum,
             )
+        if len(migrations) == len(MIGRATION_FILES):
+            try:
+                valid = await connection.fetchval(SCHEMA_CHECK)
+            except asyncpg.PostgresError as exc:
+                raise MigrationError("Не удалось проверить структуру БД.") from exc
+            if not valid:
+                raise MigrationError("Нарушена структура БД.")

@@ -72,8 +72,9 @@ async def test_ordinary_topics_still_work_offline(harness, query, answer):
     agent, session = harness
     agent.mcp.catalog.side_effect = DiscoveryError()
     agent.dialogue.client.complete_with_tools.return_value = text_reply("respond", answer)
-    assert (await agent.respond(session, OWNER, query)).text == answer
-    session.save_turn.assert_awaited_once_with(query, answer)
+    reply = await agent.respond(session, OWNER, query)
+    assert reply.text == answer and reply.source == query
+    session.save_turn.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

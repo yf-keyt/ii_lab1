@@ -22,6 +22,7 @@ services:
 
   bot:
     profiles: ["cloud"]
+    stop_grace_period: 70s
     build: .
     restart: unless-stopped
     environment:
@@ -51,7 +52,7 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-m", "app.healthcheck"]
+      test: ["CMD", "python", "-m", "app.healthcheck", "--ready"]
       interval: 10s
       timeout: 20s
       retries: 6

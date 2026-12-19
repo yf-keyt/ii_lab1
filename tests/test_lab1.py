@@ -40,19 +40,22 @@ class MemorySession:
         return self.turns[:]
 
     async def set_mode(self, mode):
-        self.mode = mode
-        await self.reset()
+        if mode != self.mode:
+            self.mode = mode
+            self.turns.clear()
 
     async def reset(self):
         self.turns.clear()
+        self.translation_language = None
 
     async def set_temperature(self, temperature):
         self.temperature = temperature
 
     async def save_turn(self, text, answer, *, language=None):
         if language is not None and language != self.translation_language:
+            if self.translation_language:
+                self.turns.clear()
             self.translation_language = language
-            await self.reset()
         self.turns.append(Turn(text, answer))
 
 
@@ -168,9 +171,9 @@ async def test_mode_reset_and_settings_preserve_other_user(harness):
     await send("На английский: привет")
     assert client.complete.call_args.args[0][0]["content"] == PROMPTS["translate"]
     assert client.complete.call_args.args[1] == 0.7
-    assert await send("/reset") == ["История очищена. Режим и temperature сохранены."]
+    assert "История и язык перевода сброшены" in (await send("/reset"))[0]
     assert repository.users[41].turns == []
-    assert await repository.users[41].preferences() == Preferences("translate", 0.7, "английский")
+    assert await repository.users[41].preferences() == Preferences("translate", 0.7)
     assert repository.users[42].turns == [Turn("Другая история", "Ответ")]
 
 
@@ -193,7 +196,6 @@ async def test_settings_displays_saved_language_only_in_translation_mode(harness
     client.complete.reset_mock()
     await send("/review")
     await send("/settings 0.7")
-    await send("/reset")
 
     assert await send("/settings") == [
         f"Режим: /review\nМодель: {settings.llm_model}\ntemperature: 0.7"
@@ -326,6 +328,8 @@ def test_llm_config_required_validated_and_hidden(tmp_path):
         ("MAX_CONCURRENT_UPDATES", "65"),
         ("MAX_CONCURRENT_UPDATES", "bad"),
         ("HISTORY_MAX_TOKENS", "0"),
+        ("HISTORY_MAX_TOKENS", "2048"),
+        ("HISTORY_MAX_MESSAGES", "1"),
         ("LLM_BASE_URL", "https://user:secret@host/v1"),
         ("LLM_BASE_URL", "http://host/v1"),
         ("LLM_MODEL", "bad\nmodel"),

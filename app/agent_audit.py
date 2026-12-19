@@ -34,14 +34,15 @@ async def save_decision(
     await connection.execute(
         """
         INSERT INTO agent_decisions
-            (bot_id, owner_id, observed_at, duration_ms, action, tools, arguments,
-             verification, outcome, reason)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            (bot_id, owner_id, observed_at, duration_ms, update_id, delivery, action, tools,
+             arguments, verification, outcome, reason)
+        VALUES ($1,$2,$3,$4,$5,'pending',$6,$7,$8,$9,$10,$11)
         """,
         owner.bot,
         owner.user,
         started,
         elapsed_ms,
+        owner.update,
         decision.action,
         list(decision.tools),
         decision.arguments,
@@ -55,7 +56,7 @@ async def last_decision(pool: asyncpg.Pool, bot: int, owner: int) -> asyncpg.Rec
     return await pool.fetchrow(
         """
         SELECT d.observed_at, d.action, d.tools, d.arguments, d.verification, d.outcome,
-               d.reason, u.timezone
+               d.reason, d.delivery, u.timezone
         FROM agent_decisions d JOIN assistant_users u ON u.user_id = d.owner_id
         WHERE d.bot_id = $1 AND d.owner_id = $2 ORDER BY d.id DESC LIMIT 1
         """,

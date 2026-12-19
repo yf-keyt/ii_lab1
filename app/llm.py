@@ -124,7 +124,8 @@ def _decode_response(raw: bytearray, allowed: set[str]) -> Completion | ToolCall
 
 
 class LLMClient:
-    def __init__(self, settings: Settings, session: aiohttp.ClientSession):
+    def __init__(self, settings: Settings, session: aiohttp.ClientSession, *, observation=None):
+        self.observation = observation
         self.settings = settings
         self.session = session
 
@@ -248,6 +249,8 @@ class LLMClient:
             status = "cancelled"
             raise
         finally:
+            if self.observation is not None:
+                self.observation.record("ok" if status == "success" else status)
             logger.info(
                 "llm_end request=%s model=%s status=%s duration_ms=%d",
                 request_id,

@@ -33,7 +33,7 @@ async def test_handler_cancellation_completes_before_tracker_close_returns():
 
 async def test_http_health_returns_503_then_200(unused_tcp_port):
     # Arrange
-    pool = Mock(fetchval=AsyncMock(return_value=1))
+    pool = Mock(fetchval=AsyncMock(return_value=True))
     state = HealthState(pool=pool)
     runner = await start_health_server(state, unused_tcp_port)
     task = asyncio.create_task(asyncio.Event().wait())
@@ -42,14 +42,28 @@ async def test_http_health_returns_503_then_200(unused_tcp_port):
             # Act / Assert
             async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
                 assert response.status == 503
-            state.initialized, state.polling_task = True, task
-            async with session.get(f"http://127.0.0.1:{unused_tcp_port}/health") as response:
+            from time import monotonic
+
+            state.initialized, state.polling_task, state.worker = True, task, task
+            state.polling.last_success_at = monotonic()
+            url = f"http://127.0.0.1:{unused_tcp_port}"
+            async with session.get(url + "/ready") as response:
                 assert response.status == 200
-                assert await response.json() == {
-                    "status": "ok",
-                    "database": "ok",
-                    "polling": "running",
-                }
+                assert (await response.json())["workers"] == "running"
+            async with session.get(url + "/health") as response:
+                assert response.status == 503
+                assert (await response.json())["status"] == "unverified"
+            for observation in (state.llm, state.answer, state.delivery, state.mcp):
+                observation.record("ok")
+            async with session.get(url + "/health") as response:
+                assert response.status == 200
+                assert (await response.json())["status"] == "ok"
+            state.llm.record("quota")
+            async with session.get(url + "/health") as response:
+                assert response.status == 503
+                assert (await response.json())["llm"] == "quota"
+            async with session.get(url + "/ready") as response:
+                assert response.status == 200
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

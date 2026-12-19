@@ -183,6 +183,9 @@ class Settings:
         mcp_password = value("MCP_POSTGRES_PASSWORD")
         if bool(mcp_user) != bool(mcp_password):
             raise ConfigError("Задайте MCP_POSTGRES_USER и MCP_POSTGRES_PASSWORD вместе.")
+        messages = integer("HISTORY_MAX_MESSAGES", 20, 0, 100)
+        if messages == 1:
+            raise ConfigError("HISTORY_MAX_MESSAGES: задайте 0 либо от 2 до 100 для целых пар.")
         return cls(
             bot_token=token,
             postgres_password=password,
@@ -200,8 +203,8 @@ class Settings:
             llm_reasoning_effort=effort,
             llm_timeout=integer("LLM_TIMEOUT", 45, 1, 120),
             llm_max_output_tokens=integer("LLM_MAX_OUTPUT_TOKENS", 2048, 64, 8192),
-            history_max_messages=integer("HISTORY_MAX_MESSAGES", 20, 0, 100),
-            history_max_tokens=integer("HISTORY_MAX_TOKENS", 5000, 2048, 65536),
+            history_max_messages=messages,
+            history_max_tokens=integer("HISTORY_MAX_TOKENS", 5000, 4096, 65536),
             mcp_postgres_user=mcp_user,
             mcp_postgres_password=mcp_password,
             schedule_path=value("SCHEDULE_PATH"),

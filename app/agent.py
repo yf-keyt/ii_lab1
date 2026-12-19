@@ -105,6 +105,8 @@ class AgentReply:
     selection: WeatherSelection | None = None
     markdown: bool = False
     truncated: bool = False
+    source: str | None = None
+    language: str | None = None
 
 
 def _reason(code: str, *, tool: str | None = None, argument: str = "") -> Decision:
@@ -193,12 +195,14 @@ class Agent:
         try:
             preferences = await session.preferences()
             if preferences.mode != "study":
-                answer = await self.dialogue.respond(session, text)
+                answer, language = await self.dialogue.generate(session, text)
                 reply = AgentReply(
                     answer.text,
                     Decision("respond", reason="mode"),
                     markdown=preferences.mode != "translate",
                     truncated=answer.finish_reason == "length",
+                    source=text,
+                    language=language,
                 )
             else:
                 reply = await self._route(session, owner, text, started, preferences.temperature)
@@ -310,8 +314,7 @@ class Agent:
                 return AgentReply(
                     rendered, Decision("clarify", outcome="clarify", reason="missing")
                 )
-            await session.save_turn(request, rendered)
-            return AgentReply(rendered, Decision("respond"), markdown=True)
+            return AgentReply(rendered, Decision("respond"), markdown=True, source=request)
 
         calls = answer.calls
         if not calls or any(call.name not in offered for call in calls):
@@ -519,12 +522,11 @@ class Agent:
         rendered = "\n\n".join(paragraphs)
         outcome = "clarify" if options else "failed" if failure_codes else "ok"
         reason = "ambiguous_city" if options else failure_codes[0] if failure_codes else "facts"
-        if outcome == "ok" and text:
-            await session.save_turn(text, rendered)
         return AgentReply(
             rendered,
             Decision("read", names, summary, "passed", outcome, reason),
             selection=options,
+            source=text if outcome == "ok" and text else None,
         )
 
     async def _arrange_facts(self, calls, models, paragraphs, temperature):

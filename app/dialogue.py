@@ -11,7 +11,7 @@ class Dialogue:
         self.client = client
         self.settings = settings
 
-    async def respond(self, session: UserSession, text: str) -> Completion:
+    async def generate(self, session: UserSession, text: str) -> tuple[Completion, str | None]:
         preferences = await session.preferences()
         translating = preferences.mode == "translate"
         budget = self.settings.history_max_tokens
@@ -34,5 +34,4 @@ class Dialogue:
             answer, language = decode_translation(result)
         else:
             answer = await self.client.complete(messages, preferences.temperature)
-        await session.save_turn(text, answer.text, language=language)
-        return answer
+        return answer, language

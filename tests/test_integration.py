@@ -100,24 +100,30 @@ async def test_real_db_password_restart_health_and_persistence(database):
     settings, docker, wait_until_ready, name = database
     pool = await create_pool(settings)
     task = asyncio.create_task(asyncio.Event().wait())
-    state = HealthState(pool=pool, initialized=True, polling_task=task)
+    from time import monotonic
+
+    from app.storage import Repository
+
+    await Repository(pool, settings).initialize()
+    state = HealthState(pool=pool, initialized=True, polling_task=task, worker=task)
+    state.polling.last_success_at = monotonic()
     try:
         await pool.execute("CREATE TABLE integration_probe (value text NOT NULL)")
         await pool.execute("INSERT INTO integration_probe VALUES ($1)", "Сохранилось 👋")
         # Act / Assert: реальное подключение и ошибка пароля.
-        assert (await health_result(state))[0] == 200
+        assert (await health_result(state, readiness=True))[0] == 200
         with pytest.raises(asyncpg.InvalidPasswordError):
             await create_pool(replace(settings, postgres_password="wrong-password"))
         # Act / Assert: потеря соединения и сохранность данных после запуска.
         await asyncio.to_thread(docker, "stop", name)
-        assert (await health_result(state))[0] == 503
+        assert (await health_result(state, readiness=True))[0] == 503
         await asyncio.to_thread(docker, "start", name)
         await asyncio.to_thread(wait_until_ready)
         for _ in range(60):
-            if (await health_result(state))[0] == 200:
+            if (await health_result(state, readiness=True))[0] == 200:
                 break
             await asyncio.sleep(1)
-        assert (await health_result(state))[0] == 200
+        assert (await health_result(state, readiness=True))[0] == 200
         assert await pool.fetchval("SELECT value FROM integration_probe") == "Сохранилось 👋"
     finally:
         task.cancel()
@@ -173,7 +179,7 @@ async def test_lab1_storage_persistence_isolation_locks_and_retention(database):
             await user.set_mode("review")
             await user.save_turn("Код", "Проверка")
             await user.reset()
-            assert await user.preferences() == Preferences("review", 0.7, "английский")
+            assert await user.preferences() == Preferences("review", 0.7)
         async with repository.session(42) as other:
             assert await other.history() == [Turn("Другой", "Другой ответ")]
             assert await other.preferences() == Preferences("study", 0.3)
@@ -225,8 +231,12 @@ async def test_all_handlers_can_wait_for_answers_without_blocking_health(databas
                 state = HealthState(
                     pool=pool, initialized=True, polling_task=asyncio.current_task()
                 )
+                from time import monotonic
+
+                state.worker = state.polling_task
+                state.polling.last_success_at = monotonic()
                 async with asyncio.timeout(3):
-                    assert (await health_result(state))[0] == 200
+                    assert (await health_result(state, readiness=True))[0] == 200
             finally:
                 release.set()
         assert client.complete.await_count == total

@@ -16,11 +16,13 @@ from app.agent_audit import last_decision
 from app.agent_mcp import MCPTools
 from app.db import create_pool
 from app.dialogue import Dialogue
+from app.handlers.agent import create_agent_router
 from app.handlers.assistant import create_router
 from app.handlers.reminders import create_reminder_router
 from app.llm import LLMClient, LLMError, ToolCall
 from app.mcp_client import Catalog
 from app.mcp_server import TOOLS
+from app.reminder_client import ReminderMCPClient, reminder_server_parameters
 from app.reminders import ReminderActions
 from app.storage import Repository
 
@@ -46,7 +48,9 @@ async def live(database):
         now = datetime.now(UTC).replace(microsecond=0)
         agent = Agent(dialogue, mcp, actions, clock=lambda: now)
         dispatcher = Dispatcher()
-        dispatcher.include_router(create_reminder_router(actions, AsyncMock(), pool))
+        writer = ReminderMCPClient(reminder_server_parameters(settings))
+        dispatcher.include_router(create_reminder_router(actions, writer, pool))
+        dispatcher.include_router(create_agent_router(repository, agent))
         dispatcher.include_router(create_router(repository, dialogue, agent))
         sent = {}
 
@@ -67,7 +71,7 @@ async def live(database):
             )
             sent.pop(user, None)
             await dispatcher.feed_update(bot, Update(update_id=update, message=message))
-            return sent[user]
+            return sent.get(user)
 
         yield SimpleNamespace(
             pool=pool,
@@ -77,6 +81,9 @@ async def live(database):
             bot=bot,
             now=now,
             repo=repository,
+            dispatcher=dispatcher,
+            mcp=mcp,
+            client=client,
         )
         await bot.session.close()
 

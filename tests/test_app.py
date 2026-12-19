@@ -129,21 +129,31 @@ def test_bad_proxy_does_not_leak_credentials(tmp_path):
 async def test_health_tracks_pool_failure_and_recovery():
     # Arrange
     pool = MagicMock()
-    pool.fetchval = AsyncMock(return_value=1)
+    pool.fetchval = AsyncMock(return_value=True)
     task = asyncio.create_task(asyncio.Event().wait())
-    state = HealthState(pool=pool, initialized=True, polling_task=task)
+    from time import monotonic
+
+    from app.migrate import SCHEMA_CHECK
+
+    state = HealthState(pool=pool, initialized=True, polling_task=task, worker=task)
+    state.polling.last_success_at = monotonic()
     try:
         # Act / Assert
-        assert (await health_result(state))[0] == 200
-        pool.fetchval.assert_awaited_with("SELECT 1", timeout=3)
+        assert (await health_result(state, readiness=True))[0] == 200
+        pool.fetchval.assert_awaited_with(SCHEMA_CHECK, timeout=3)
         pool.fetchval.side_effect = ConnectionError("secret-password")
-        status, body = await health_result(state)
+        status, body = await health_result(state, readiness=True)
         assert status == 503
-        assert body == {"status": "not_ready", "database": "unavailable", "polling": "running"}
+        assert body == {
+            "status": "not_ready",
+            "database": "unavailable",
+            "polling": "running",
+            "workers": "running",
+        }
         pool.fetchval.side_effect = None
-        assert (await health_result(state))[0] == 200
+        assert (await health_result(state, readiness=True))[0] == 200
         state.initialized = False
-        assert (await health_result(state))[0] == 503
+        assert (await health_result(state, readiness=True))[0] == 503
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -153,7 +163,7 @@ async def test_health_without_polling_is_not_ready():
     # Arrange
     state = HealthState(pool=None)
     # Act
-    status, body = await health_result(state)
+    status, body = await health_result(state, readiness=True)
     # Assert
     assert status == 503
     assert body["polling"] == "stopped"

@@ -1,17 +1,19 @@
 """Представление каталога, аудита и выбора населённого пункта в Telegram."""
 
+from contextlib import nullcontext, suppress
 from datetime import UTC
 from uuid import UUID
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
 from app.agent import SELECTABLE_LOCATIONS, Agent, AgentReply
 from app.agent_audit import RequestOwner, last_decision
 from app.agent_mcp import AGENT_TOOLS
-from app.formatting import render_answer
-from app.handlers.reminders import DB_ERRORS, show_proposal
+from app.delivery import Reply, deliver_direct
+from app.handlers.reminders import DB_ERRORS, proposal_reply
 from app.mcp_client import DiscoveryError
 from app.reminder_time import zone_for
 from app.storage import BusyError, Repository
@@ -52,10 +54,9 @@ REASONS = {
 }
 
 
-async def show_reply(message: Message, reply: AgentReply) -> None:
+def format_reply(reply: AgentReply) -> Reply:
     if reply.proposal is not None:
-        await show_proposal(message, reply.proposal)
-        return
+        return proposal_reply(reply.proposal)
     markup = None
     if reply.selection is not None:
         markup = InlineKeyboardMarkup(
@@ -69,29 +70,28 @@ async def show_reply(message: Message, reply: AgentReply) -> None:
                 for index, label in enumerate(reply.selection.labels, 1)
             ]
         )
-    parts = render_answer(reply.text, markdown=reply.markdown)
-    for index, part in enumerate(parts):
-        await message.answer(
-            part.text,
-            entities=part.entities,
-            parse_mode=None,
-            reply_markup=markup if index == len(parts) - 1 else None,
-        )
-    if reply.truncated:
-        await message.answer("Ответ достиг лимита генерации. Можно попросить продолжить.")
+    return Reply.text(
+        reply.text,
+        source=reply.source,
+        language=reply.language,
+        markdown=reply.markdown,
+        truncated=reply.truncated,
+        markup=markup,
+    )
 
 
 def create_agent_router(repository: Repository, agent: Agent) -> Router:
     router = Router(name="agent-commands")
+    router.message.middleware(deliver_direct)
+    router.callback_query.middleware(deliver_direct)
     router.message.filter(F.chat.type == "private", F.from_user, ~F.from_user.is_bot)
 
     @router.message(Command("tools"))
-    async def tools(message: Message) -> None:
+    async def tools(message: Message) -> Reply:
         try:
             catalog = await agent.mcp.catalog()
         except DiscoveryError:
-            await message.answer(ERROR_MESSAGES["mcp_unavailable"], parse_mode=None)
-            return
+            return Reply.text(ERROR_MESSAGES["mcp_unavailable"])
         lines = []
         for tool in catalog.tools:
             if tool.name not in AGENT_TOOLS:
@@ -104,32 +104,35 @@ def create_agent_router(repository: Repository, agent: Agent) -> Router:
             if lines
             else (ERROR_MESSAGES["mcp_unavailable"])
         )
-        await message.answer(answer, parse_mode=None)
+        return Reply.text(answer)
 
     @router.message(Command("why"))
-    async def why(message: Message) -> None:
+    async def why(message: Message) -> Reply:
         try:
             row = await last_decision(repository.pool, message.bot.id, message.from_user.id)
             if row is None:
-                await message.answer("Решений по вашим запросам пока нет.")
-                return
+                return Reply.text("Решений по вашим запросам пока нет.")
             zone = zone_for(row["timezone"]) if row["timezone"] else UTC
             shown = row["observed_at"].astimezone(zone)
         except (ToolDataError, *DB_ERRORS):
-            await message.answer("Не удалось прочитать последнее решение. Попробуйте позже.")
-            return
+            return Reply.text("Не удалось прочитать последнее решение. Попробуйте позже.")
         reason = REASONS.get(row["reason"], ERROR_MESSAGES.get(row["reason"], "ошибка обработки"))
+        delivered = {
+            "pending": "ожидается",
+            "sent": "доставлено",
+            "failed": "не подтверждена, доступна /retry",
+            "interrupted": "обработка прервалась",
+        }.get(row["delivery"], "нет данных")
         tool_names = ", ".join(row["tools"]) or "—"
-        await message.answer(
+        return Reply.text(
             f"Последний запрос: {shown:%d.%m.%Y %H:%M} ({row['timezone'] or 'UTC'})\n"
             f"Действие: {ACTIONS[row['action']]}\nИнструменты: {tool_names}\n"
             f"Аргументы: {row['arguments'] or '—'}\nПроверка: {VERIFICATION[row['verification']]}\n"
-            f"Выполнение: {OUTCOMES[row['outcome']]}\nПричина: {reason}",
-            parse_mode=None,
+            f"Выполнение: {OUTCOMES[row['outcome']]}\nПричина: {reason}\nДоставка: {delivered}",
         )
 
     @router.callback_query(F.data.startswith("weather:"))
-    async def select_weather(callback: CallbackQuery, event_update: Update) -> None:
+    async def select_weather(callback: CallbackQuery, event_update: Update, work=None) -> None:
         message = callback.message
         if (
             not isinstance(message, Message)
@@ -138,7 +141,8 @@ def create_agent_router(repository: Repository, agent: Agent) -> Router:
         ):
             await callback.answer("Выбор доступен в личном чате.")
             return
-        await callback.answer()
+        with suppress(TelegramAPIError):
+            await callback.answer()
         try:
             _, raw, number = callback.data.split(":", 2)
             if len(raw) != 32 or not number.isascii() or not number.isdecimal():
@@ -147,18 +151,18 @@ def create_agent_router(repository: Repository, agent: Agent) -> Router:
             if not 1 <= choice <= SELECTABLE_LOCATIONS:
                 raise ValueError
         except (ValueError, AttributeError):
-            await message.answer("Выбор недоступен. Запросите погоду снова.")
-            return
+            return Reply.text("Выбор недоступен. Запросите погоду снова.")
         owner = RequestOwner(callback.bot.id, callback.from_user.id, event_update.update_id)
         try:
-            async with repository.session(owner.user) as session:
+            async with (
+                nullcontext(work.session) if work else repository.session(owner.user)
+            ) as session:
                 reply = await agent.select_weather(session, owner, identifier, choice)
         except (BusyError, *DB_ERRORS):
-            await message.answer("Не удалось обработать выбор. Попробуйте позже.")
-            return
+            return Reply.text("Не удалось обработать выбор. Попробуйте позже.")
         if reply is None:
-            await message.answer("Выбор недоступен. Запросите погоду снова.")
+            return Reply.text("Выбор недоступен. Запросите погоду снова.")
         else:
-            await show_reply(message, reply)
+            return format_reply(reply)
 
     return router
