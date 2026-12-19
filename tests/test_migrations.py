@@ -171,3 +171,41 @@ async def test_v5_upgrade_keeps_cards_and_initializes_private_routing(database, 
         await actions.set_timezone(41, "UTC")
         assert await pool.fetchval("SELECT timezone_revision FROM assistant_users") == 1
         assert await pool.fetchval("SELECT timezone FROM pending_reminders") == "Europe/Moscow"
+
+
+async def test_v6_preserves_history_and_detects_structural_drift(database, monkeypatch):
+    settings, *_ = database
+    migrations = migrate._load_migrations()
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "_load_migrations", lambda: migrations[:6])
+            await repository.initialize()
+        await pool.execute("""
+            INSERT INTO assistant_users (user_id) VALUES (9);
+            INSERT INTO agent_decisions(bot_id,owner_id,observed_at,duration_ms,action,tools,
+                 arguments,verification,outcome,reason)
+            VALUES (1,9,now(),1,'respond','{}','','not_required','ok','ordinary');
+            INSERT INTO agent_clarifications(bot_id,owner_id,update_id,request,question,expires_at)
+            VALUES (1,9,2,'погода','где?',now()+interval '1 minute')""")
+        await repository.initialize()
+        assert tuple(await pool.fetchrow("SELECT update_id,delivery FROM agent_decisions")) == (
+            None,
+            None,
+        )
+        assert await pool.fetchval("SELECT request FROM agent_clarifications") == "погода"
+        for change in (
+            "ALTER TABLE assistant_users ALTER COLUMN temperature TYPE numeric(3,2)",
+            "ALTER TABLE delivery_jobs ALTER COLUMN state DROP NOT NULL",
+            "ALTER TABLE delivery_jobs DROP CONSTRAINT delivery_jobs_bot_id_update_id_key",
+            "DROP INDEX pending_reminders_one_proposal",
+        ):
+            async with pool.acquire() as conn:
+                tx = conn.transaction()
+                await tx.start()
+                try:
+                    await conn.execute(change)
+                    assert not await conn.fetchval(migrate.SCHEMA_CHECK), change
+                finally:
+                    await tx.rollback()
+        assert await pool.fetchval(migrate.SCHEMA_CHECK)

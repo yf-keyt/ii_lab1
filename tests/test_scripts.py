@@ -353,6 +353,7 @@ def test_deploy_uploads_secrets_only_over_ssh_stdin(tmp_path, monkeypatch):
     deployment = next(kwargs for cmd, kwargs in calls if "--wait --wait-timeout 180" in cmd)
     assert cloud_init["stream_output"] is True
     assert deployment["stream_output"] is True
+    assert calls[-1][0].endswith("python -m app.healthcheck --ready")
     assert all(
         not kwargs.get("stream_output", False)
         for command, kwargs in calls

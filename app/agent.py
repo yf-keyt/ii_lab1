@@ -21,9 +21,16 @@ from app.agent_audit import (
 )
 from app.agent_mcp import AGENT_TOOLS, MAX_TOOL_CALLS, MCPTools, ReadCall
 from app.clarifications import RoutingState, ask_again, forget, routing_state
-from app.context import InputTooLong, build_context, estimate_tokens
+from app.context import InputTooLong, build_context, field_cost, message_cost
 from app.dialogue import Dialogue
-from app.llm import Completion, FunctionTool, LLMError, ToolCall, ToolCallCompletion
+from app.llm import (
+    Completion,
+    FunctionTool,
+    LLMError,
+    ToolCall,
+    ToolCallCompletion,
+    tool_options_for,
+)
 from app.mcp_client import DiscoveryError
 from app.mcp_server import SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.prompts import PROMPTS
@@ -107,6 +114,7 @@ class AgentReply:
     truncated: bool = False
     source: str | None = None
     language: str | None = None
+    clarification: bool = False
 
 
 def _reason(code: str, *, tool: str | None = None, argument: str = "") -> Decision:
@@ -254,6 +262,7 @@ class Agent:
             if len(request) > 4096 or len(reply.text) > 500:
                 raise InputTooLong
             await ask_again(session.connection, owner, state, request, reply.text)
+            reply = replace(reply, clarification=True)
         elif state.pending and not reply.proposal and reply.decision.outcome != "unavailable":
             await forget(session.connection, owner, state.pending)
         return reply
@@ -286,7 +295,9 @@ class Agent:
             await session.history(),
             text,
             settings.history_max_messages,
-            settings.history_max_tokens - sum(estimate_tokens(m["content"]) for m in followup),
+            settings.history_max_tokens
+            - message_cost(followup)
+            - field_cost(tool_options_for(tools)),
         )
         context[-1:-1] = followup
         answer = await self.dialogue.client.complete_with_tools(context, temperature, tools)
@@ -381,6 +392,14 @@ class Agent:
             {"role": "assistant", "content": answer},
             {"role": "user", "content": "Верни итоговое решение для предыдущего запроса."},
         ]
+        available = self.dialogue.settings.history_max_tokens - field_cost(
+            tool_options_for((TERMINAL_TOOL,), TERMINAL_TOOL.name)
+        )
+        if message_cost(recovery) > available:
+            # Keep the original question intact and classify it without the invalid draft.
+            recovery = recovery[:-2]
+        if message_cost(recovery) > available:
+            raise InputTooLong
         result = await self.dialogue.client.complete_with_tools(
             recovery, temperature, (TERMINAL_TOOL,), force_tool=TERMINAL_TOOL.name
         )
@@ -557,6 +576,8 @@ class Agent:
                 )
             )
             context.append({"role": "tool", "tool_call_id": call.id, "content": payload})
+        if message_cost(context) > self.dialogue.settings.history_max_tokens:
+            return paragraphs
         try:
             async with asyncio.timeout(8):
                 answer = await self.dialogue.client.complete_with_tools(context, temperature, ())

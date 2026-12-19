@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from uuid import UUID
 
 import asyncpg
 from aiogram import Bot
@@ -20,10 +21,25 @@ class Reply(BaseModel):
     source: str | None = None
     answer: str | None = None
     language: str | None = None
+    confirmation: UUID | None = None
+    weather_choice: UUID | None = None
+    clarification: bool = False
+    interrupted: bool = False
 
     @classmethod
     def text(
-        cls, value: str, *, source=None, language=None, markdown=False, truncated=False, markup=None
+        cls,
+        value: str,
+        *,
+        source=None,
+        language=None,
+        markdown=False,
+        truncated=False,
+        markup=None,
+        confirmation=None,
+        weather_choice=None,
+        clarification=False,
+        interrupted=False,
     ):
         parts = render_answer(value, markdown=markdown)
         if truncated:
@@ -36,6 +52,10 @@ class Reply(BaseModel):
             source=source,
             answer=value if source is not None else None,
             language=language,
+            confirmation=confirmation,
+            weather_choice=weather_choice,
+            clarification=clarification,
+            interrupted=interrupted,
         )
 
     async def send_part(self, bot: Bot, owner: int, index: int):
@@ -79,7 +99,7 @@ def incoming(bot_id: int, update: Update):
     if not user or user.is_bot or message.chat.id != user.id:
         return None
     body = callback.data if callback else message.text
-    if not body or (callback and not body.startswith(("remind:", "weather:"))):
+    if not body or "\x00" in body or (callback and not body.startswith(("remind:", "weather:"))):
         return None
     return (
         bot_id,
@@ -105,6 +125,38 @@ class Work:
     def seq(self):
         return self.row["seq"]
 
+    @property
+    def origin(self):
+        old = self.row["original_update"]
+        return old if old is not None else self.row["update_id"]
+
+    async def current(self, reply):
+        actor = (self.row["bot_id"], self.session.user_id)
+        if reply.confirmation:
+            return await self.db.fetchval(
+                """SELECT EXISTS (SELECT FROM pending_reminders
+                   WHERE bot_id=$1 AND owner_id=$2 AND id=$3 AND state='pending'
+                   AND expires_at>clock_timestamp() AND remind_at>clock_timestamp())""",
+                *actor,
+                reply.confirmation,
+            )
+        if reply.weather_choice:
+            return await self.db.fetchval(
+                """SELECT EXISTS (SELECT FROM weather_choices
+                   WHERE bot_id=$1 AND owner_id=$2 AND id=$3 AND expires_at>clock_timestamp())""",
+                *actor,
+                reply.weather_choice,
+            )
+        if reply.clarification:
+            return await self.db.fetchval(
+                """SELECT EXISTS (SELECT FROM agent_clarifications
+                   WHERE bot_id=$1 AND owner_id=$2 AND update_id=$3
+                     AND expires_at>clock_timestamp())""",
+                *actor,
+                self.origin,
+            )
+        return reply.markup is None
+
     @classmethod
     async def direct(cls, session, bot, update):
         args = incoming(bot.id, update)
@@ -126,9 +178,7 @@ class Work:
                WHERE bot_id=$1 AND owner_id=$2 AND update_id=$3""",
             self.row["bot_id"],
             self.session.user_id,
-            self.row["original_update"]
-            if self.row["original_update"] is not None
-            else self.row["update_id"],
+            self.origin,
             status,
         )
 
@@ -163,6 +213,8 @@ class Work:
             await self.audit("failed")
         if self.health:
             self.health.delivery.record("failed")
+            if self.row["payload"] and Reply.model_validate_json(self.row["payload"]).source:
+                self.health.answer.record("failed")
 
     async def deliver(self, bot: Bot, reply: Reply):
         for index in range(self.row["part"], len(reply.parts)):
@@ -206,8 +258,7 @@ class Work:
             await self.db.execute(
                 "UPDATE delivery_jobs SET state='done',payload=NULL WHERE seq=$1", self.seq
             )
-            if self.row["state"] != "working":
-                await self.audit("sent")
+            await self.audit("interrupted" if reply.interrupted else "sent")
         if self.health:
             self.health.delivery.record("ok")
             if reply.source is not None:
@@ -223,8 +274,9 @@ class Work:
             reply = Reply.model_validate_json(self.row["payload"])
         else:
             if state == "working":
-                await self.audit("interrupted")
-                reply = Reply.text("Обработка прервалась. Проверьте /why. Автоповтора не было.")
+                reply = Reply.text(
+                    "Обработка прервалась. Проверьте /why. Автоповтора не было.", interrupted=True
+                )
             else:
                 await self.db.execute(
                     """UPDATE delivery_jobs SET state='working',body=NULL,callback_id=NULL
@@ -234,10 +286,16 @@ class Work:
                 reply = await produce()
                 if not isinstance(reply, Reply):
                     reply = Reply.text("Не удалось обработать сообщение.")
-            if self.row["state"] != "ready":
-                await self.db.execute(
-                    "UPDATE delivery_jobs SET state='ready',payload=$2::jsonb WHERE seq=$1",
-                    self.seq,
-                    reply.model_dump_json(exclude_none=True),
-                )
+        # A retry may happen after a newer action replaced the original card.
+        # Never change an already acknowledged reply waiting for the history commit.
+        save = self.row["state"] != "ready"
+        if self.row["part"] == 0 and not await self.current(reply):
+            reply = Reply.text("Ответ устарел. Повторите исходный запрос.", interrupted=True)
+            save = True
+        if save:
+            await self.db.execute(
+                "UPDATE delivery_jobs SET state='ready',payload=$2::jsonb WHERE seq=$1",
+                self.seq,
+                reply.model_dump_json(exclude_none=True),
+            )
         await self.deliver(bot, reply)

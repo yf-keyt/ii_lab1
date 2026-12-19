@@ -27,6 +27,7 @@ def proposal_reply(proposal: Proposal) -> Reply:
     return Reply.text(
         f"Напоминание: {proposal.text}\n"
         f"Время: {local_label(proposal.remind_at, proposal.timezone)}",
+        confirmation=proposal.id,
         markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [

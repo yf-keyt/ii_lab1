@@ -77,6 +77,8 @@ def format_reply(reply: AgentReply) -> Reply:
         markdown=reply.markdown,
         truncated=reply.truncated,
         markup=markup,
+        weather_choice=reply.selection.id if reply.selection else None,
+        clarification=reply.clarification,
     )
 
 
@@ -120,7 +122,7 @@ def create_agent_router(repository: Repository, agent: Agent) -> Router:
         delivered = {
             "pending": "ожидается",
             "sent": "доставлено",
-            "failed": "не подтверждена, доступна /retry",
+            "failed": "не подтверждена. Для повторной отправки используйте /retry",
             "interrupted": "обработка прервалась",
         }.get(row["delivery"], "нет данных")
         tool_names = ", ".join(row["tools"]) or "—"

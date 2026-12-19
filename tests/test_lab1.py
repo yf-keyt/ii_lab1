@@ -329,6 +329,8 @@ def test_llm_config_required_validated_and_hidden(tmp_path):
         ("MAX_CONCURRENT_UPDATES", "bad"),
         ("HISTORY_MAX_TOKENS", "0"),
         ("HISTORY_MAX_TOKENS", "2048"),
+        ("HISTORY_MAX_TOKENS", "4999"),
+        ("HISTORY_MAX_TOKENS", "65537"),
         ("HISTORY_MAX_MESSAGES", "1"),
         ("LLM_BASE_URL", "https://user:secret@host/v1"),
         ("LLM_BASE_URL", "http://host/v1"),

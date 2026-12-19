@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 
@@ -14,6 +15,20 @@ class Turn:
 def estimate_tokens(text: str) -> int:
     # Conservative byte estimate, independent of the provider's tokenizer.
     return len(text.encode("utf-8")) + 16
+
+
+def field_cost(fields: dict) -> int:
+    if not fields:
+        return 0
+    return len(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def message_cost(messages: list[dict]) -> int:
+    return sum(
+        estimate_tokens(m.get("content") or "")
+        + field_cost({k: v for k, v in m.items() if k not in {"role", "content"}})
+        for m in messages
+    )
 
 
 def _excerpt(text: str, size: int) -> str:

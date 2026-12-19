@@ -18,22 +18,58 @@ MIGRATION_FILES = (
     "007_delivery.sql",
 )
 
+# Static schema contract shared by startup and readiness. A '?' denotes a nullable column.
 SCHEMA_CHECK = """
+WITH required(tbl,kind,names) AS (VALUES
+    ('assistant_users','bigint','user_id timezone_revision'),
+    ('assistant_users','numeric(2,1)','temperature'),
+    ('assistant_users','text','mode translation_language? timezone?'),
+    ('assistant_turns','bigint','id user_id'),
+    ('assistant_turns','text','user_text assistant_text'),
+    ('assistant_turns','timestamptz','created_at'),
+    ('agent_clarifications','bigint','bot_id owner_id update_id'),
+    ('agent_clarifications','text','request question'),
+    ('agent_clarifications','timestamptz','expires_at'),
+    ('pending_reminders','uuid','id'),
+    ('pending_reminders','bigint','bot_id update_id owner_id'),
+    ('pending_reminders','text','text timezone state proof_hash?'),
+    ('pending_reminders','timestamptz','remind_at expires_at'),
+    ('reminders','uuid','id action_id'),
+    ('reminders','bigint','owner_id'),
+    ('reminders','text','text timezone'),
+    ('reminders','timestamptz','remind_at'),
+    ('weather_choices','uuid','id'),
+    ('weather_choices','bigint','bot_id owner_id'),
+    ('weather_choices','bigint[]','location_ids'),
+    ('weather_choices','text','city'),
+    ('weather_choices','timestamptz','expires_at'),
+    ('agent_decisions','bigint','id bot_id owner_id update_id?'),
+    ('agent_decisions','timestamptz','observed_at'),
+    ('agent_decisions','integer','duration_ms'),
+    ('agent_decisions','text','action arguments verification outcome reason delivery?'),
+    ('agent_decisions','text[]','tools'),
+    ('delivery_jobs','bigint','seq bot_id update_id owner_id message_id original_update?'),
+    ('delivery_jobs','text','body? callback_id? state'),
+    ('delivery_jobs','integer','part attempts'),
+    ('delivery_jobs','jsonb','payload?'),
+    ('delivery_jobs','timestamptz','due created')
+)
 SELECT (SELECT array_agg(version ORDER BY version) FROM schema_migrations)
     = ARRAY[1,2,3,4,5,6,7]
 AND NOT EXISTS (
-    SELECT u.user_id,u.mode,u.temperature,u.translation_language,u.timezone,u.timezone_revision,
-           t.user_id,t.id,t.user_text,t.assistant_text,
-           c.owner_id,c.bot_id,c.update_id,c.request,c.question,c.expires_at,
-           p.id,p.bot_id,p.owner_id,p.update_id,p.text,p.remind_at,p.timezone,p.state,
-           p.expires_at,p.proof_hash,r.id,r.action_id,r.owner_id,r.text,r.remind_at,r.timezone,
-           w.bot_id,w.owner_id,w.id,w.city,w.location_ids,w.expires_at,
-           a.id,a.bot_id,a.owner_id,a.observed_at,a.duration_ms,a.action,a.tools,a.arguments,
-           a.verification,a.outcome,a.reason,a.delivery,a.update_id,
-           j.seq,j.bot_id,j.update_id,j.owner_id,j.body,j.message_id,j.created,j.due,
-           j.callback_id,j.state,j.attempts,j.part,j.payload,j.original_update
-    FROM assistant_users u,assistant_turns t,agent_clarifications c,pending_reminders p,
-         reminders r,weather_choices w,agent_decisions a,delivery_jobs j WHERE false
+    SELECT FROM required CROSS JOIN LATERAL unnest(string_to_array(names,' ')) AS cols(col)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_attribute a
+        WHERE a.attrelid=to_regclass(tbl) AND a.attname=rtrim(col,'?')::name
+        AND NOT a.attisdropped AND a.attnotnull=(right(col,1)<>'?')
+        AND format_type(a.atttypid,a.atttypmod) =
+            CASE WHEN kind='timestamptz' THEN 'timestamp with time zone' ELSE kind END
+    )
+)
+AND EXISTS (
+    SELECT FROM pg_index WHERE indexrelid=to_regclass('pending_reminders_one_proposal')
+      AND indrelid=to_regclass('pending_reminders') AND indisvalid AND indisunique
+      AND indpred IS NOT NULL
 )
 AND to_regprocedure('public.consume_reminder(uuid,text,text,timestamptz)') IS NOT NULL
 AND NOT EXISTS (

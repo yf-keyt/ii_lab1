@@ -83,7 +83,7 @@ class Settings:
     llm_timeout: int = 45
     llm_max_output_tokens: int = 2048
     history_max_messages: int = 20
-    history_max_tokens: int = 5000
+    history_max_tokens: int = 8192
     mcp_postgres_user: str = ""
     mcp_postgres_password: str = field(default="", repr=False)
     schedule_path: str = ""
@@ -204,7 +204,7 @@ class Settings:
             llm_timeout=integer("LLM_TIMEOUT", 45, 1, 120),
             llm_max_output_tokens=integer("LLM_MAX_OUTPUT_TOKENS", 2048, 64, 8192),
             history_max_messages=messages,
-            history_max_tokens=integer("HISTORY_MAX_TOKENS", 5000, 4096, 65536),
+            history_max_tokens=integer("HISTORY_MAX_TOKENS", 8192, 5000, 65536),
             mcp_postgres_user=mcp_user,
             mcp_postgres_password=mcp_password,
             schedule_path=value("SCHEDULE_PATH"),

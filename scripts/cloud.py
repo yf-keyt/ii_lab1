@@ -453,7 +453,7 @@ class Cloud:
             f"{COMPOSE} up -d --build --wait --wait-timeout 180"
         )
         self.ssh(instance, command, timeout=1200, stream_output=True)
-        print(self.ssh(instance, f"{COMPOSE} exec -T bot python -m app.healthcheck"))
+        print(self.ssh(instance, f"{COMPOSE} exec -T bot python -m app.healthcheck --ready"))
         print("Деплой завершён. Статус и логи: deploy status / deploy logs.")
 
     def access(self, cidr: str) -> None:
