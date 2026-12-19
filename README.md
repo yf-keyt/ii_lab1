@@ -1,5 +1,7 @@
 # Лабораторная № 2. Telegram-ассистент с MCP
 
+[Отчёт ЛР2](docs/lab2-report.md) · [Спецификация](spec.md) · [План и проверки](plan.md) · [Эталонные запросы](docs/evaluation/lab2-routing.json)
+
 Telegram-бот с OpenRouter Chat Completions, тремя режимами и постоянным контекстом в PostgreSQL.
 Модель по умолчанию: `nvidia/nemotron-3-ultra-550b-a55b:free`; режим `/study`, temperature `0.3`.
 
