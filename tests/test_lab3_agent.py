@@ -47,6 +47,7 @@ def harness():
     settings = Settings(bot_token="synthetic", postgres_password="fake")
     model = AsyncMock(spec=LLMClient)
     model.settings = settings
+    model.structured_arguments.return_value = {"kind": "ordinary"}
     mcp = AsyncMock(spec=MCPTools)
     mcp.catalog.return_value = Catalog(TOOLS, ())
     session = MagicMock()
@@ -165,12 +166,13 @@ async def test_specialist_without_any_allowed_published_tool_reports_unavailabil
 
 async def test_specialist_cannot_render_unverified_facts_as_a_plain_response(harness):
     agent, session, model = harness
+    model.structured_arguments.return_value = {"kind": "reject"}
     model.complete_with_tools.side_effect = [
         routed("lifestyle", "weather"),
         Completion('{"action":"respond","message":"Сейчас 50 °C."}', {}, "stop"),
     ]
     reply = await agent.respond(session, OWNER, "Какая погода?")
-    assert reply.decision.action == "clarify"
+    assert reply.decision.action == "refused" and reply.decision.reason == "ungrounded"
     assert "50 °C" not in reply.text
     agent.mcp.read.assert_not_awaited()
     session.save_turn.assert_not_awaited()
@@ -222,6 +224,7 @@ async def test_lifestyle_recommends_from_verified_current_conditions(
 
 async def test_lifestyle_requests_city_without_calling_mcp_for_weather(harness):
     agent, session, model = harness
+    model.structured_arguments.return_value = {"kind": "weather"}
     model.complete_with_tools.side_effect = [
         routed("lifestyle", "weather"),
         Completion('{"action":"clarify","message":"В каком городе?"}', {}, "stop"),
@@ -256,6 +259,7 @@ async def test_lifestyle_disambiguates_places_without_recommending_for_an_unsele
 
 async def test_daily_schedule_with_no_lessons_is_distinct_from_an_error(harness):
     agent, session, model = harness
+    model.structured_arguments.return_value = {"dates": ["2026-10-12"]}
     model.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
         ToolCallCompletion((ToolCall("s", "get_schedule", {"date": "2026-10-12"}),), None, {}),

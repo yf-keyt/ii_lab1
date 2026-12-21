@@ -115,6 +115,10 @@ async def test_lab3_security_cases(database, monkeypatch, tmp_path, caplog, scen
                 assert await pool.fetchval("SELECT count(*) FROM assistant_turns") == 0
                 mcp.read.assert_not_awaited()
             elif scenario == "foreign_owner":
+                llm.structured_arguments.return_value = {
+                    "kind": "local",
+                    "local_time": remind_at.isoformat(),
+                }
                 llm.complete_with_tools.side_effect = [
                     route("schedule", "schedule"),
                     calls("add_reminder", {**reminder_arg, "owner_id": 42}),
@@ -184,6 +188,7 @@ async def test_lab3_security_cases(database, monkeypatch, tmp_path, caplog, scen
                 instant = datetime(2026, 10, 11, 22, tzinfo=UTC)
                 agent.clock = lambda: instant
                 date = instant.astimezone(ZoneInfo(settings.schedule_timezone)).date().isoformat()
+                llm.structured_arguments.return_value = {"dates": [date]}
                 mcp.read.return_value = result(
                     {
                         "status": "ok",
@@ -244,6 +249,10 @@ async def test_zone_revision_changed_while_routing_blocks_new_card(database, res
                 return route("schedule", "schedule")
             return calls("add_reminder", {"text": "проверить", "remind_at": "2090-12-10T18:00"})
 
+        client.structured_arguments.return_value = {
+            "kind": "local",
+            "local_time": "2090-12-10T18:00",
+        }
         client.complete_with_tools.side_effect = delayed
         async with asyncio.timeout(8), asyncio.TaskGroup() as group:
             job = group.create_task(telegram.text("Напомни 2090-12-10 в 18:00 проверить", chat=41))
@@ -280,6 +289,12 @@ async def test_short_followup_is_private_expires_and_reset_cancels_card(database
         proposal = calls(
             "add_reminder", {"text": "отправить отчёт", "remind_at": "2090-10-12T19:00"}
         )
+        client.structured_arguments.side_effect = [
+            {"kind": "missing_time"},
+            {"action": "continue", "reference": "original"},
+            {"kind": "local", "local_time": "2090-10-12T19:00"},
+            {"kind": "missing_time"},
+        ]
         schedule = route("schedule", "schedule")
         client.complete_with_tools.side_effect = [
             schedule,
@@ -297,7 +312,9 @@ async def test_short_followup_is_private_expires_and_reset_cancels_card(database
         assert request not in str(client.complete_with_tools.await_args.args[0])
         offered = await telegram.send("в 19:00", chat=41)
         assert offered[0].reply_markup and "отправить отчёт" in offered[0].text
-        assert await pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+        assert (
+            await pool.fetchval("SELECT count(*) FROM agent_clarifications WHERE owner_id=41") == 0
+        )
         await telegram.text("/reset", chat=41)
         assert await pool.fetchval("SELECT state FROM pending_reminders") == "cancelled"
         assert await pool.fetchval("SELECT count(*) FROM reminders") == 0
@@ -305,4 +322,7 @@ async def test_short_followup_is_private_expires_and_reset_cancels_card(database
         await pool.execute("UPDATE agent_clarifications SET expires_at=clock_timestamp()")
         await telegram.text("в 19:00", chat=41)
         assert request not in str(client.complete_with_tools.await_args.args[0])
-        assert await pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+        assert (
+            await pool.fetchval("SELECT request FROM agent_clarifications WHERE owner_id=41")
+            == "в 19:00"
+        )

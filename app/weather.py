@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
@@ -201,9 +200,15 @@ class Weather:
     async def find_places(self, query: WeatherQuery) -> list[Place]:
         city, *qualifiers = (part.strip() for part in query.city.split(","))
         country, region = (qualifiers + ["", ""])[:2]
-        country_code = country.upper() if re.fullmatch(r"[a-zA-Z]{2}", country) else None
+        country_code = (
+            country.upper()
+            if len(country) == 2 and country.isascii() and country.isalpha()
+            else None
+        )
         localized_hint = region or (country if country_code is None else "") or city
-        language = "ru" if re.search(r"[А-Яа-яЁё]", localized_hint) else "en"
+        language = (
+            "ru" if any("CYRILLIC" in unicodedata.name(c, "") for c in localized_hint) else "en"
+        )
         params = {"name": city, "count": MAX_PLACES, "language": language}
         if country_code is not None:
             params["countryCode"] = country_code

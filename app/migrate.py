@@ -27,9 +27,9 @@ MIGRATION_FILES = (
     "014_clarification_time.sql",
 )
 
-# Versions 1–5 are common. Lab 2 later issued its own 6–8, with different SQL.
+# Versions 1–5 are common. Lab 2 later issued its own 6–10, with different SQL.
 # Only this exact prefix may be mapped to the corresponding Lab 3 versions.
-LAB2_VERSIONS = {6: 10, 7: 11, 8: 12}
+LAB2_VERSIONS = {6: 10, 7: 11, 8: 12, 9: 13, 10: 14}
 
 # Static schema contract at startup. A '?' denotes a nullable column.
 SCHEMA_CHECK = """
@@ -200,11 +200,11 @@ async def _applied_versions(
         version == position and checksums.get(LAB2_VERSIONS.get(version, version)) == checksum
         for position, (version, checksum) in enumerate(applied, start=1)
     ):
-        # New numbers are disjoint from the source range. Preserve applied_at,
+        # First move 10 to 14 to free the destination of 6. Preserve applied_at,
         # checksums and data. A later error rolls this change back with the DDL.
         await connection.executemany(
             "UPDATE schema_migrations SET version=$2 WHERE version=$1",
-            [(old, new) for old, new in LAB2_VERSIONS.items() if old <= len(applied)],
+            [(old, new) for old, new in reversed(LAB2_VERSIONS.items()) if old <= len(applied)],
         )
         return {LAB2_VERSIONS.get(version, version) for version, _ in applied}
     raise MigrationError("Версии или контрольные суммы миграций не совпадают.")

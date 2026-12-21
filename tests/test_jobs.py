@@ -59,6 +59,7 @@ async def live(database):
         bot.session = AsyncMock()
         client = AsyncMock(spec=LLMClient)
         client.settings = settings
+        client.structured_arguments.return_value = {"kind": "ordinary"}
         client.complete_with_tools.return_value = routed("dialogue", "ordinary")
         mcp = AsyncMock(spec=MCPTools)
         mcp.catalog.return_value = Catalog(TOOLS, ())

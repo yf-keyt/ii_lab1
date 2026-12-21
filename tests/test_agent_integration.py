@@ -113,6 +113,7 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
             assert "get_schedule" in tools and "(чтение)" in tools
             assert "add_reminder" in tools and "нужно подтверждение" in tools
 
+            client.structured_arguments.return_value = {"dates": ["2026-10-12"]}
             client.complete_with_tools.side_effect = [
                 *route,
                 ToolCallCompletion(
@@ -197,6 +198,10 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(dat
 
             await send("/timezone UTC")
             future = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0, tzinfo=None)
+            client.structured_arguments.return_value = {
+                "kind": "local",
+                "local_time": future.isoformat(),
+            }
             client.complete_with_tools.side_effect = [
                 *route,
                 ToolCallCompletion(

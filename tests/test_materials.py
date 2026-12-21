@@ -85,7 +85,14 @@ def test_material_query_rejects_bad_types_bounds_and_file_arguments(args):
 
 
 def test_query_normalization_and_max_length():
-    assert query_terms("По учебным материалам, МСП, ＭＣＰ и ёлки.") == ("mcp", "елки")
+    assert query_terms("По учебным материалам, МСП, ＭＣＰ и ёлки.") == (
+        "по",
+        "учебным",
+        "материалам",
+        "мсп",
+        "mcp",
+        "елки",
+    )
     assert query_terms("!!!") == ()
     assert len(MaterialQuery(query="т" * 4096, limit=1).query) == 4096
 

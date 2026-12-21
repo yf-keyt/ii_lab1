@@ -1,6 +1,5 @@
 """Подготовка, подтверждение и атомарная запись напоминаний."""
 
-import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
@@ -230,7 +229,11 @@ def proof_from_metadata(metadata: dict | None) -> tuple[UUID, str]:
     try:
         action = UUID(metadata["itmo.reminder/action"])
         proof = metadata["itmo.reminder/proof"]
-        if not isinstance(proof, str) or not re.fullmatch(r"[a-f0-9]{64}", proof):
+        if (
+            not isinstance(proof, str)
+            or len(proof) != 64
+            or any(c not in "0123456789abcdef" for c in proof)
+        ):
             raise ValueError
     except (AttributeError, TypeError, ValueError):
         raise ToolDataError("confirmation_denied") from None

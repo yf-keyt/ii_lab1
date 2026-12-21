@@ -1,6 +1,5 @@
 """Нормализация времени пользователя до сохранения предложения."""
 
-import re
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import UUID
@@ -9,11 +8,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import AfterValidator, AwareDatetime, StringConstraints
 
 from app.tool_contracts import ToolDataError, ToolModel
-
-ISO_MOMENT = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
-    r"(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?"
-)
 
 
 def _valid_text(text: str) -> str:
@@ -42,9 +36,25 @@ def zone_for(name: str) -> ZoneInfo:
 
 
 def _parse_time(value: str) -> datetime:
-    if not ISO_MOMENT.fullmatch(value) or value.endswith("-00:00"):
+    # Accept only canonical extended ISO dates with a clock and optional offset.
+    moment = datetime.fromisoformat(value)
+    normalized = value.replace(" ", "T").replace("Z", "+00:00")
+    if "." in normalized:
+        before, _, suffix = normalized.partition(".")
+        digits = suffix
+        if moment.tzinfo is not None:
+            digits = suffix[:-6]
+        if not (1 <= len(digits) <= 6 and digits.isascii() and digits.isdigit()):
+            raise ValueError("Invalid fraction")
+        normalized = before + "." + digits.ljust(6, "0") + suffix[len(digits) :]
+        if normalized != moment.isoformat(timespec="microseconds"):
+            raise ValueError("Invalid ISO date/time")
+    elif normalized not in (
+        moment.isoformat(timespec="minutes"),
+        moment.isoformat(timespec="seconds"),
+    ):
         raise ValueError("Invalid ISO date/time")
-    return datetime.fromisoformat(value)
+    return moment
 
 
 def parse_time(value: str) -> datetime:

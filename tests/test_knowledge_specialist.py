@@ -6,6 +6,7 @@ from mcp import types
 
 from app.access_policy import Access, Component, Intent
 from app.agent_mcp import MCPTools, ReadCall
+from app.config import Settings
 from app.formatting import render_answer
 from app.llm import Completion, LLMClient, LLMError, ToolCall, ToolCallCompletion
 from app.materials import MATERIALS_URI, SEARCH_TOOL, load_corpus
@@ -54,6 +55,7 @@ def specialist():
     mcp.catalog.return_value = Catalog(TOOLS, (MATERIALS_RESOURCE,))
     mcp.read_resource.return_value = catalog_result()
     model = AsyncMock(spec=LLMClient)
+    model.settings = Settings(bot_token="synthetic", postgres_password="fake")
     model.complete_with_tools.return_value = answer({"query": "назначение MCP", "limit": 1})
     return KnowledgeSpecialist(mcp, model)
 
@@ -85,7 +87,6 @@ async def test_catalog_is_seen_by_model_and_only_exact_corpus_source_is_shown(sp
 @pytest.mark.parametrize(
     "completion",
     [
-        answer({"query": "идемпотентность"}),
         answer({"query": "MCP", "path": "file:///secret"}),
         answer({"query": "MCP", "limit": 6}),
         answer({"query": "MCP"}, "add_reminder"),
@@ -93,9 +94,7 @@ async def test_catalog_is_seen_by_model_and_only_exact_corpus_source_is_shown(sp
         LLMError("unavailable"),
     ],
 )
-async def test_invalid_or_unrelated_model_query_falls_back_to_original_search(
-    specialist, completion
-):
+async def test_invalid_model_query_falls_back_to_original_search(specialist, completion):
     specialist.model.complete_with_tools.side_effect = [completion]
     specialist.mcp.read.return_value = results(())
     reply = await specialist.run(QUESTION, KNOWLEDGE)
@@ -190,3 +189,38 @@ async def test_resource_and_index_failures_are_distinct_from_no_hits(specialist)
     index_error = await specialist.run(QUESTION, KNOWLEDGE)
     assert index_error.decision.reason == "materials_unavailable"
     assert "secret" not in index_error.text
+
+
+async def test_search_permits_a_model_paraphrase_but_never_fabricates_a_source(specialist):
+    specialist.model.structured_arguments.return_value = {"same_topic": True}
+    specialist.model.complete_with_tools.return_value = answer({"query": "идемпотентность"})
+    specialist.mcp.read.return_value = results(())
+    reply = await specialist.run("Как в материалах описан безопасный повтор операции?", KNOWLEDGE)
+    specialist.mcp.read.assert_awaited_once_with(
+        (ReadCall(SEARCH_TOOL, {"query": "идемпотентность", "limit": 3}),), access=KNOWLEDGE
+    )
+    assert reply.decision.reason == MATERIALS_NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "review", [{"same_topic": False}, {"same_topic": "yes"}, LLMError("quota"), TimeoutError()]
+)
+async def test_unrelated_or_unverified_topic_uses_original_search(specialist, review):
+    specialist.model.complete_with_tools.return_value = answer({"query": "идемпотентность"})
+    specialist.model.structured_arguments.side_effect = [review]
+    specialist.mcp.read.return_value = results(())
+    await specialist.run(QUESTION, KNOWLEDGE)
+    specialist.mcp.read.assert_awaited_once_with(
+        (ReadCall(SEARCH_TOOL, {"query": QUESTION, "limit": 3}),), access=KNOWLEDGE
+    )
+
+
+async def test_expanded_acronym_comes_from_model_only(specialist):
+    specialist.model.complete_with_tools.return_value = answer({"query": "назначение MCP"})
+    specialist.model.structured_arguments.return_value = {"same_topic": True}
+    specialist.mcp.read.return_value = results(())
+    await specialist.run("По учебным материалам объясни назначение МСП.", KNOWLEDGE)
+    specialist.mcp.read.assert_awaited_once_with(
+        (ReadCall(SEARCH_TOOL, {"query": "назначение MCP", "limit": 3}),), access=KNOWLEDGE
+    )
+    specialist.model.structured_arguments.assert_awaited_once()

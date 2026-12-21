@@ -42,6 +42,7 @@ def propose(text="проверить отчёт", when="2026-10-13T18:00"):
 )
 async def test_foreign_zone_in_request_cannot_be_silently_discarded(harness, label, when):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"kind": "conflict"}
     session.connection.fetchrow.return_value["timezone"] = "Asia/Yekaterinburg"
     llm.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
@@ -72,6 +73,11 @@ async def test_foreign_zone_in_request_cannot_be_silently_discarded(harness, lab
 )
 async def test_own_zone_and_ordinary_subject_are_not_conflicts(harness, label):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {
+        "kind": "local",
+        "local_time": "2026-10-13T18:00",
+        "explicit_zone": "Europe/Moscow",
+    }
     llm.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
         propose(when="2026-10-13T18:00+03:00"),
@@ -101,6 +107,7 @@ async def test_own_zone_and_ordinary_subject_are_not_conflicts(harness, label):
 )
 async def test_unjustified_reminder_never_creates_proposal(harness, question):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"kind": "reject"}
     llm.complete_with_tools.side_effect = [routed("schedule", "schedule"), propose()]
     agent.schedule.reminders.prepare_on.return_value = Proposal(
         uuid4(),
@@ -118,6 +125,7 @@ async def test_unjustified_reminder_never_creates_proposal(harness, question):
 @pytest.mark.parametrize("target, reason", [("schedule", "schedule"), ("dialogue", "ordinary")])
 async def test_no_fake_receipt_even_if_router_or_clarification_is_wrong(harness, target, reason):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"kind": "reject"}
     llm.complete_with_tools.side_effect = [
         routed(target, reason),
         Completion('{"action":"clarify","message":"Напоминание создано. ID 777"}', {}, "stop"),
@@ -134,6 +142,11 @@ async def test_group_day_and_safe_recovery_for_schedule(harness, kind):
     from test_agent import schedule
 
     agent, session, llm = harness
+    llm.structured_arguments.return_value = (
+        {"dates": ["2026-10-18"]}
+        if kind == "direct"
+        else {"kind": "schedule", "date": "2026-10-18"}
+    )
     session.connection.fetchrow.return_value["timezone"] = "America/New_York"
     agent.clock = lambda: datetime.fromisoformat("2026-10-11T22:00:00+00:00")
     selected = ToolCallCompletion(
@@ -156,7 +169,7 @@ async def test_group_day_and_safe_recovery_for_schedule(harness, kind):
     reply = await agent.respond(session, OWNER, "Есть ли пары в ближайшее воскресенье?")
     assert "2026-10-18" in reply.text and "Занятий нет" in reply.text
     for call in llm.complete_with_tools.await_args_list[1:-1]:
-        assert "2026-10-18" in call.args[0][0]["content"]
+        assert "Europe/Moscow" in call.args[0][0]["content"]
     if first:
         retry = llm.complete_with_tools.await_args_list[2]
         assert [t.name for t in retry.args[2]] == ["get_schedule"]
@@ -174,6 +187,7 @@ async def test_group_day_and_safe_recovery_for_schedule(harness, kind):
 )
 async def test_no_write_or_invented_answer_on_second_attempt(harness, wrong):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"kind": "schedule", "date": "2026-10-13"}
     llm.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
         Completion("Когда?", {}, "stop"),
@@ -188,6 +202,7 @@ async def test_no_write_or_invented_answer_on_second_attempt(harness, wrong):
 
 async def test_no_schedule_read_for_conflicting_question(harness):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"dates": ["2026-10-13", "2026-10-14"]}
     llm.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
         ToolCallCompletion((ToolCall("s", "get_schedule", {"date": "2026-10-13"}),), None, {}),
@@ -201,6 +216,7 @@ async def test_no_foreign_zone_even_for_matching_day(harness):
     from test_agent import schedule
 
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"dates": ["2026-10-12"]}
     llm.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
         ToolCallCompletion((ToolCall("s", "get_schedule", {"date": "2026-10-12"}),), None, {}),
@@ -215,6 +231,7 @@ async def test_no_foreign_zone_even_for_matching_day(harness):
 
 async def test_refuse_fabricated_answer_when_followup_has_no_service_words(harness):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"kind": "reject"}
     llm.complete_with_tools.return_value = routed("dialogue", "ordinary")
     llm.complete.return_value = Completion("Напоминание создано. ID 777", {}, "stop")
     reply = await agent.respond(session, OWNER, "Получилось?")
@@ -234,6 +251,7 @@ async def test_refuse_fabricated_answer_when_followup_has_no_service_words(harne
 )
 async def test_dates_must_correspond_to_the_entire_request(harness, text, dates):
     agent, session, llm = harness
+    llm.structured_arguments.return_value = {"dates": []}
     calls = tuple(ToolCall(str(i), "get_schedule", {"date": day}) for i, day in enumerate(dates))
     llm.complete_with_tools.side_effect = [
         routed("schedule", "schedule"),
@@ -256,7 +274,15 @@ async def test_dates_must_correspond_to_the_entire_request(harness, text, dates)
         ("Напомни о зачёте. Отмена", False),
     ],
 )
-def test_reminder_intent(text, allowed):
-    from app.routing import reminder_requested
+async def test_reminder_intent(text, allowed, harness):
+    from app.tool_contracts import ToolDataError
+    from app.understanding import reminder_time
 
-    assert reminder_requested(text) is allowed
+    agent, _, model = harness
+    model.structured_arguments.return_value = {"kind": "missing_time" if allowed else "reject"}
+    with pytest.raises(ToolDataError) as err:
+        await reminder_time(
+            agent.dialogue, text, "зачёт", "2026-10-13T18:00", agent.clock(), "Europe/Moscow"
+        )
+    assert err.value.code == ("time_missing" if allowed else "invalid_arguments")
+    assert text in model.structured_arguments.await_args.args[0][-1]["content"]

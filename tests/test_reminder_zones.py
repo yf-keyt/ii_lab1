@@ -57,6 +57,11 @@ def bot_for(pool, settings):
     return telegram, client
 
 
+CONTINUE = {"action": "continue", "reference": "original"}
+MISSING = {"kind": "missing_time"}
+LOCAL = {"kind": "local", "local_time": "2090-10-13T18:00"}
+
+
 def offer(client, when):
     client.complete_with_tools.side_effect = [
         route("schedule", "schedule"),
@@ -70,6 +75,7 @@ async def test_relative_day_survives_queue_midnight_restart_and_repeated_clarifi
         await Repository(pool, settings).initialize()
         tg, llm = bot_for(pool, settings)
         await tg.text("/timezone Europe/Moscow", chat=41)
+        llm.structured_arguments.side_effect = [MISSING, CONTINUE, LOCAL]
         offer(llm, "2090-10-13T18:00")
         assert (
             "Во сколько"
@@ -87,6 +93,7 @@ async def test_relative_day_survives_queue_midnight_restart_and_repeated_clarifi
     async with await create_pool(settings) as pool:
         tg, llm = bot_for(pool, settings)
         tg.update_id = 100
+        llm.structured_arguments.side_effect = [CONTINUE, LOCAL]
         offer(llm, "2090-10-13T18:00")
         message = (await tg.send("в 18:00", chat=41, sent_at=AFTER))[0]
         assert message.reply_markup and "2090-10-13 18:00" in message.text
@@ -107,6 +114,16 @@ async def test_new_time_in_reply_uses_reply_clock_and_delayed_message_uses_send_
             (44, "Напомни через час отправить отчёт", None, "2090-10-13T00:59"),
         ]:
             await tg.text("/timezone Europe/Moscow", actor=who, chat=who)
+            check = (
+                {"kind": "duration", "elapsed_seconds": 3600}
+                if who in (42, 44)
+                else {"kind": "local", "local_time": proposed}
+            )
+            llm.structured_arguments.side_effect = (
+                [MISSING, {"action": "continue", "reference": "current"}, check]
+                if correction
+                else [check]
+            )
             offer(llm, proposed)
             msg = (await tg.send(inquiry, actor=who, chat=who, sent_at=BEFORE))[0]
             if correction:
@@ -123,6 +140,11 @@ async def test_foreign_time_needs_clarification_and_corrected_local_time_is_acce
         await Repository(pool, settings).initialize()
         tg, llm = bot_for(pool, settings)
         await tg.text("/timezone Asia/Yekaterinburg", chat=41)
+        llm.structured_arguments.side_effect = [
+            {"kind": "conflict"},
+            CONTINUE,
+            {"kind": "local", "local_time": "2090-10-14T20:00"},
+        ]
         offer(llm, "2090-10-14T18:00+03:00")
         msg = (
             await tg.send(

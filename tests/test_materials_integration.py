@@ -91,7 +91,7 @@ async def test_search_over_stdio_with_limited_pg_role_and_real_index(database, m
         )
 
         expectations = {
-            "По учебным материалам объясни назначение МСП": ("mcp", "purpose"),
+            "назначение MCP": ("mcp", "purpose"),
             "Найди в материалах определение контекстного окна": ("context-window", "definition"),
             "Какие правила в конспекте относятся к структурированному выводу?": (
                 "structured-output",

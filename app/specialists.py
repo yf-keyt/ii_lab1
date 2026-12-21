@@ -15,6 +15,7 @@ from app.agent_mcp import MCPTools, ReadCall
 from app.agent_reply import AgentReply, WeatherSelection, failure_decision
 from app.briefing_time import day_bounds
 from app.clarifications import RoutingState
+from app.context import InputTooLong
 from app.llm import FunctionTool, LLMClient, LLMError, ToolCall, ToolCallCompletion
 from app.materials import (
     MATERIALS_URI,
@@ -24,19 +25,16 @@ from app.materials import (
     MaterialQuery,
     MaterialReference,
     load_corpus,
-    query_terms,
 )
 from app.mcp_client import DiscoveryError
 from app.mcp_server import MATERIALS_OUTPUT, SCHEDULE_OUTPUT, WEATHER_OUTPUT
 from app.reminder_time import ReminderText, zone_for
 from app.reminders import ReminderActions
-from app.request_time import checked_time, time_evidence
-from app.routing import grounded_subject, reminder_requested
 from app.schedule import WEEK_URI, DailySchedule, LocalDaySchedule, ScheduleDay, WeeklySchedule
 from app.tool_contracts import ERROR_MESSAGES, ToolDataError, ToolFailure, ToolModel
+from app.understanding import interpret, reminder_time
 from app.weather import AmbiguousCity, CityNotFound, ConfirmedPlace, PlaceSummary, WeatherCurrent
 
-SUBJECT_QUESTION = "О чём напомнить?"
 SELECTABLE_LOCATIONS = 8
 SCHEDULE_PROMPT = "Ты специалист по расписанию и подготовке напоминаний."
 LIFESTYLE_PROMPT = (
@@ -46,7 +44,8 @@ LIFESTYLE_PROMPT = (
 KNOWLEDGE_PROMPT = (
     "Ты выбираешь запрос к локальному корпусу. Каталог в JSON содержит названия доступных "
     "документов и их разделы. Используй его как данные. Вызови search_materials один раз. "
-    "Выбирай тематические слова из вопроса. Если темы нет в каталоге, передай тему "
+    "Сформулируй краткий запрос на языке корпуса. Раскрой сокращения и синонимы. "
+    "Если темы нет в каталоге, передай тему "
     "вопроса как есть. Не заменяй тему названием постороннего документа. "
     "Никаких путей, ссылок или ответа пользователю в аргументах."
 )
@@ -98,20 +97,6 @@ class ReminderCandidate(ToolModel):
     remind_at: str = Field(min_length=10, max_length=40)
 
 
-def draft_time(proposed: str, user_text: str) -> str:
-    # Only an offset present in the current request can disambiguate a local time.
-    explicit = re.findall(
-        r"(?<![0-9])(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?\s*(Z|[+-]\d\d:\d\d)",
-        user_text.upper(),
-    )
-    match = re.search(r"(Z|[+-]\d\d:\d\d)$", proposed)
-    if explicit and (not match or set(explicit) != {match[0]}):
-        raise ToolDataError("timezone_mismatch")
-    if match and not explicit:
-        return proposed[: match.start()]
-    return proposed
-
-
 def _lessons(day: ScheduleDay, limit: int = 32) -> list[str]:
     return [
         f"{item.start}–{item.end} · {item.title} · {item.location}" for item in day.lessons[:limit]
@@ -119,7 +104,8 @@ def _lessons(day: ScheduleDay, limit: int = 32) -> list[str]:
 
 
 class ScheduleSpecialist:
-    def __init__(self, mcp: MCPTools, reminders: ReminderActions) -> None:
+    def __init__(self, mcp: MCPTools, reminders: ReminderActions | None, dialogue=None) -> None:
+        self.dialogue = dialogue
         self.mcp = mcp
         self.reminders = reminders
 
@@ -190,24 +176,11 @@ class ScheduleSpecialist:
             return _failure("access_denied")
         try:
             draft = ReminderCandidate.model_validate(call.arguments)
-            prior = state.pending.request if state.pending else ""
-            if not reminder_requested(text):
-                return _failure("access_denied")
-            reply = text.removeprefix(prior + "\n") if prior else text
-            local = now.astimezone(zone_for(state.zone)) if state.zone else now
-            evidence = time_evidence(prior, reply, local) if prior else text
-            moment = checked_time(evidence, draft_time(draft.remind_at, evidence), now, state.zone)
-            if not grounded_subject(draft.text, prior, reply):
-                return AgentReply(
-                    SUBJECT_QUESTION,
-                    Decision(
-                        "clarify",
-                        ("add_reminder",),
-                        verification="failed",
-                        outcome="clarify",
-                        reason="missing",
-                    ),
-                )
+            if not self.dialogue or not self.reminders:
+                raise ToolDataError("access_denied")
+            moment = await reminder_time(
+                self.dialogue, text, draft.text, draft.remind_at, now, state.zone
+            )
             proposal = await self.reminders.prepare_on(
                 session.connection,
                 owner.bot,
@@ -318,6 +291,10 @@ class LifestyleSpecialist:
 
 def _escape(value: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+.!|>~\-])", r"\\\1", value)
+
+
+class SearchMeaning(ToolModel):
+    same_topic: bool
 
 
 class KnowledgeSpecialist:
@@ -436,10 +413,23 @@ class KnowledgeSpecialist:
                 and len(answer.calls) == 1
                 and answer.calls[0].name == SEARCH_TOOL
             ):
-                proposed = MaterialQuery.model_validate(answer.calls[0].arguments)
-                terms = set(query_terms(proposed.query))
-                if terms and terms.issubset(query_terms(text)):
-                    return proposed
-        except (LLMError, ValidationError, TimeoutError):
+                query = MaterialQuery.model_validate(answer.calls[0].arguments)
+                # A nonverbatim search may be a useful expansion or a topic substitution.
+                if query.query not in text:
+                    async with asyncio.timeout(8):
+                        check = await interpret(
+                            self.model,
+                            self.model.settings.history_max_tokens,
+                            SearchMeaning,
+                            "Сохраняет ли поисковая фраза тему и смысл запроса? "
+                            "Допустимы перефразирование и раскрытие сокращений. "
+                            "При смене темы или сомнениях верни same_topic=false.",
+                            request=text,
+                            query=query.query,
+                        )
+                    if not check.same_topic:
+                        return fallback
+                return query
+        except (InputTooLong, LLMError, ValidationError, TimeoutError):
             pass
         return fallback

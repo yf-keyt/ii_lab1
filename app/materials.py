@@ -26,16 +26,6 @@ MAX_HITS = 5
 MAX_QUERY_TERMS = 24
 MATERIAL_INDEX_SCHEMA = 6
 _MARKER = re.compile(r"<!-- section: ([a-z0-9-]+) -->")
-_WORD = re.compile(r"[^\W_]+")
-_QUERY_FILLER = frozenset(
-    """
-    а в из на о об по для под про у и или не это что такое как какие какой зачем почему мне
-    материал материалам материалов материалах материалы учебные учебным учебных
-    документам документы конспект
-    конспекте объясни объяснение расскажи найди поиск показать покажи составь кратко стоит куда
-    """.split()
-)
-
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)]
 Version = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -94,11 +84,9 @@ class Corpus:
 
 def query_terms(value: str) -> tuple[str, ...]:
     normalized = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
-    aliases = {"мсп": "mcp", "эмсипи": "mcp"}
-    words = (aliases.get(word, word) for word in _WORD.findall(normalized))
-    return tuple(
-        dict.fromkeys(word for word in words if 2 <= len(word) <= 64 and word not in _QUERY_FILLER)
-    )
+    # Lexical tokens for the index only. The model formulates the search query.
+    words = "".join(c if c.isalnum() else " " for c in normalized).split()
+    return tuple(dict.fromkeys(word for word in words if 2 <= len(word) <= 64))
 
 
 def _read_document(
@@ -155,7 +143,7 @@ def _read_document(
 @lru_cache(maxsize=1)
 def load_corpus() -> Corpus:
     documents, references = [], []
-    digest = sha256(b"lab3-material-index-v1\0")
+    digest = sha256(b"lab3-material-index-v2\0")
     try:
         for document_id in DOCUMENT_IDS:
             document, fragments, text = _read_document(

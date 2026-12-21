@@ -18,6 +18,7 @@ ErrorCode = Literal[
     "timezone_changed",
     "clarification_expired",
     "time_missing",
+    "subject_missing",
     "time_unclear",
     "ambiguous_local_time",
     "nonexistent_local_time",
@@ -46,6 +47,7 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "Укажите дату и время в сохранённой зоне или измените её и повторите запрос.",
     "timezone_changed": "Часовой пояс изменился. Повторите запрос с датой и временем.",
     "clarification_expired": "Уточнение больше не действует. Повторите запрос целиком.",
+    "subject_missing": "О чём напомнить?",
     "time_missing": "Во сколько напомнить?",
     "time_unclear": "Уточните дату и время напоминания, например 2030-10-12 19:00.",
     "ambiguous_local_time": "При переводе часов это время наступает дважды. "

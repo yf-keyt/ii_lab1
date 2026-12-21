@@ -20,7 +20,13 @@ pytestmark = [
 @pytest.fixture
 def lab2():
     directory = Path(migrate.__file__).parent / "migrations"
-    names = ("010_clarifications.sql", "011_delivery.sql", "012_city_choices.sql")
+    names = (
+        "010_clarifications.sql",
+        "011_delivery.sql",
+        "012_city_choices.sql",
+        "013_delivery_timestamp.sql",
+        "014_clarification_time.sql",
+    )
     return migrate._load_migrations()[:5] + tuple(
         migrate.Migration(i, (directory / name).read_text(encoding="utf-8"))
         for i, name in enumerate(names, 6)
@@ -56,11 +62,12 @@ async def install(pool, steps):
     )
 
 
-@pytest.mark.parametrize("version", [6, 7, 8, 9, 12, 13])
-async def test_two_upgrades_converge_without_losing_state(database, lab2, version):
+@pytest.mark.parametrize(
+    "version,old_lab3", [(v, False) for v in range(6, 11)] + [(v, True) for v in (9, 10, 12, 13)]
+)
+async def test_two_upgrades_converge_without_losing_state(database, lab2, version, old_lab3):
     settings, *_ = database
     async with await create_pool(settings) as a, await create_pool(settings) as b:
-        old_lab3 = version >= 9
         await install(a, migrate._load_migrations()[:version] if old_lab3 else lab2[:version])
         if version == 13:
             await a.execute(
@@ -74,7 +81,7 @@ async def test_two_upgrades_converge_without_losing_state(database, lab2, versio
                    (bot_id,actor_id,destination_chat_id,destination_observed_at,destination_update_id)
                    VALUES (1,42,99,now(),1)"""
             )
-        if version in {7, 8}:
+        if not old_lab3 and version >= 7:
             await a.execute(
                 """INSERT INTO delivery_jobs(bot_id,owner_id,update_id,message_id,body)
                    VALUES(1,42,33,1,'очередь')"""
@@ -101,7 +108,7 @@ async def test_two_upgrades_converge_without_losing_state(database, lab2, versio
         assert await a.fetchval("SELECT user_text FROM assistant_turns") == "вопрос"
         assert await a.fetchval("SELECT location_ids FROM weather_choices WHERE slot=0") == [1, 2]
         assert await a.fetchval("SELECT count(*) FROM material_sections") > 0
-        if version in {7, 8}:
+        if not old_lab3 and version >= 7:
             assert await a.fetchval("SELECT body FROM delivery_jobs") == "очередь"
         if old_lab3:
             assert (
