@@ -34,9 +34,11 @@ def test_time_normalization(value, zone, expected, stored_zone):
 @pytest.mark.parametrize(
     "value,zone,code",
     [
-        ("2026-03-29T02:30", "Europe/Berlin", "ambiguous_local_time"),
+        ("2026-03-29T02:30", "Europe/Berlin", "nonexistent_local_time"),
         ("2026-10-25T02:30", "Europe/Berlin", "ambiguous_local_time"),
-        ("2026-03-29T02:30+01:00", "Europe/Berlin", "timezone_mismatch"),
+        ("2026-03-29T02:30+01:00", "Europe/Berlin", "nonexistent_local_time"),
+        ("2026-03-29T02:30+02:00", "Europe/Berlin", "nonexistent_local_time"),
+        ("2026-10-04T02:15", "Australia/Lord_Howe", "nonexistent_local_time"),
         ("2027-01-03T08:30+05:00", "Europe/Moscow", "timezone_mismatch"),
         ("2027-01-03T08:30", None, "timezone_required"),
         ("2027-02-29T08:30", "UTC", "invalid_arguments"),
@@ -49,6 +51,15 @@ def test_time_errors(value, zone, code):
     with pytest.raises(ToolDataError) as error:
         normalize_time(value, zone)
     assert error.value.code == code
+
+
+def test_dst_gap_needs_another_time_only_fold_needs_offset():
+    with pytest.raises(ToolDataError, match="другое время") as gap:
+        normalize_time("2027-03-28T02:30", "Europe/Berlin")
+    assert "смещен" not in str(gap.value)
+    with pytest.raises(ToolDataError, match="смещен") as fold:
+        normalize_time("2027-10-31T02:30", "Europe/Berlin")
+    assert "дважды" in str(fold.value)
 
 
 @pytest.mark.parametrize("zone", ["GMT+3", "Mars/Olympus", "/etc/passwd", "localtime", "right/UTC"])

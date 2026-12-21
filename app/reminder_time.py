@@ -77,26 +77,37 @@ class ReminderReceipt(ToolModel):
     created: bool
 
 
+def wall_instants(wall: datetime, zone: ZoneInfo) -> tuple[datetime, ...]:
+    """Zero valid UTC instants for a gap, two for a fold, one otherwise."""
+    candidates = {wall.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)}
+    return tuple(
+        sorted(
+            instant
+            for instant in candidates
+            if instant.astimezone(zone).replace(tzinfo=None) == wall
+        )
+    )
+
+
 def normalize_time(value: str, zone_name: str | None) -> tuple[datetime, str]:
     try:
         moment = parse_time(value)
         zone = zone_for(zone_name) if zone_name else None
-        offset = moment.utcoffset()
-        if offset is not None:
-            instant = moment.astimezone(UTC)
-            if zone and instant.astimezone(zone).utcoffset() != offset:
-                raise ToolDataError("timezone_mismatch")
-            return instant, zone.key if zone else "UTC" + moment.isoformat()[-6:]
         if not zone:
-            raise ToolDataError("timezone_required")
-        candidates = set()
-        for fold in (0, 1):
-            candidate = moment.replace(tzinfo=zone, fold=fold).astimezone(UTC)
-            if candidate.astimezone(zone).replace(tzinfo=None) == moment:
-                candidates.add(candidate)
+            if moment.tzinfo is None:
+                raise ToolDataError("timezone_required")
+            return moment.astimezone(UTC), "UTC" + moment.isoformat()[-6:]
+        candidates = wall_instants(moment.replace(tzinfo=None), zone)
+        if not candidates:
+            raise ToolDataError("nonexistent_local_time")
+        if moment.tzinfo is not None:
+            instant = moment.astimezone(UTC)
+            if instant not in candidates:
+                raise ToolDataError("timezone_mismatch")
+            return instant, zone.key
         if len(candidates) != 1:
             raise ToolDataError("ambiguous_local_time")
-        return candidates.pop(), zone.key
+        return candidates[0], zone.key
     except (ValueError, OverflowError):
         raise ToolDataError("invalid_arguments") from None
 

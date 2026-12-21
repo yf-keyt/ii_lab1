@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-from app.reminder_time import zone_for
+from app.reminder_time import wall_instants, zone_for
 
 SECOND = timedelta(seconds=1)
 
@@ -18,17 +18,6 @@ class BriefingWindow:
     end: datetime
     due: datetime
     deadline: datetime
-
-
-def wall_instants(wall: datetime, zone: ZoneInfo) -> tuple[datetime, ...]:
-    candidates = {wall.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)}
-    return tuple(
-        sorted(
-            instant
-            for instant in candidates
-            if instant.astimezone(zone).replace(tzinfo=None) == wall
-        )
-    )
 
 
 def first_on_or_after(wall: datetime, zone: ZoneInfo) -> datetime:

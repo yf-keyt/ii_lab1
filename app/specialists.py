@@ -101,10 +101,11 @@ class ReminderCandidate(ToolModel):
 def draft_time(proposed: str, user_text: str) -> str:
     # Only an offset present in the current request can disambiguate a local time.
     explicit = re.findall(
-        r"(?<![0-9])(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?\s*(Z|[+-]\d\d:\d\d)", user_text
+        r"(?<![0-9])(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?\s*(Z|[+-]\d\d:\d\d)",
+        user_text.upper(),
     )
     match = re.search(r"(Z|[+-]\d\d:\d\d)$", proposed)
-    if explicit and (not match or match[0] not in explicit):
+    if explicit and (not match or set(explicit) != {match[0]}):
         raise ToolDataError("timezone_mismatch")
     if match and not explicit:
         return proposed[: match.start()]
@@ -193,7 +194,8 @@ class ScheduleSpecialist:
             if not reminder_requested(text):
                 return _failure("access_denied")
             reply = text.removeprefix(prior + "\n") if prior else text
-            evidence = time_evidence(prior, reply, now) if prior else text
+            local = now.astimezone(zone_for(state.zone)) if state.zone else now
+            evidence = time_evidence(prior, reply, local) if prior else text
             moment = checked_time(evidence, draft_time(draft.remind_at, evidence), now, state.zone)
             if not grounded_subject(draft.text, prior, reply):
                 return AgentReply(

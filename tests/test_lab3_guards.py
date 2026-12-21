@@ -16,6 +16,79 @@ def propose(text="проверить отчёт", when="2026-10-13T18:00"):
 
 
 @pytest.mark.parametrize(
+    "label,when",
+    [
+        ("по Москве", "18:00+03:00"),
+        ("по Москве", "20:00+05:00"),
+        ("МСК", "18:00"),
+        ("по московскому времени", "18:00"),
+        ("по времени Москвы", "18:00"),
+        ("по Владивостоку", "18:00"),
+        ("по владивостоку", "18:00"),
+        ("по времени Новосибирска", "18:00"),
+        ("по новосибирскому времени", "18:00"),
+        ("по часовому поясу Токио", "18:00"),
+        ("по Нижнему Новгороду", "18:00"),
+        ("по Омску", "18:00"),
+        ("по Астане", "18:00"),
+        ("по времени Куала-Лумпура", "18:00"),
+        ("Europe/Moscow", "18:00"),
+        ("UTC", "18:00Z"),
+        ("GMT+3", "18:00"),
+        ("UTC+03:00", "18:00+03:00"),
+        ("по лондонскому времени", "18:00"),
+        ("по Екатеринбургу и по Москве", "18:00"),
+    ],
+)
+async def test_foreign_zone_in_request_cannot_be_silently_discarded(harness, label, when):
+    agent, session, llm = harness
+    session.connection.fetchrow.return_value["timezone"] = "Asia/Yekaterinburg"
+    llm.complete_with_tools.side_effect = [
+        routed("schedule", "schedule"),
+        propose(when="2026-10-13T" + when),
+    ]
+    reply = await agent.respond(session, OWNER, f"Напомни завтра в 18:00 {label} проверить отчёт")
+    assert reply.clarification and "/timezone" in reply.text
+    agent.schedule.reminders.prepare_on.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "МСК",
+        "по Москве",
+        "по московскому времени",
+        "по времени Москвы",
+        "по мск",
+        "по моему времени",
+        "по курсу",
+        "по списку",
+        "по отпуску",
+        "Europe/Moscow",
+        "по местному времени",
+        "UTC+3",
+        "по проекту",
+    ],
+)
+async def test_own_zone_and_ordinary_subject_are_not_conflicts(harness, label):
+    agent, session, llm = harness
+    llm.complete_with_tools.side_effect = [
+        routed("schedule", "schedule"),
+        propose(when="2026-10-13T18:00+03:00"),
+    ]
+    agent.schedule.reminders.prepare_on.return_value = Proposal(
+        uuid4(),
+        "проверить отчёт",
+        datetime.fromisoformat("2026-10-13T18:00+03:00"),
+        "Europe/Moscow",
+        "pending",
+    )
+    reply = await agent.respond(session, OWNER, f"Напомни завтра в 18:00 {label} проверить отчёт")
+    assert reply.proposal
+    agent.schedule.reminders.prepare_on.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Есть ли пары завтра в 18:00?",

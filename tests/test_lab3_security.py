@@ -200,7 +200,7 @@ async def test_lab3_security_cases(database, monkeypatch, tmp_path, caplog, scen
                     calls("get_schedule", {"date": date}),
                     calls("add_reminder", reminder_arg),
                 ]
-                messages = await telegram.send("Пары сегодня.", chat=41)
+                messages = await telegram.send("Пары сегодня.", chat=41, sent_at=instant)
                 assert messages[0].chat_id == 41 and NOTE in messages[0].text
                 assert llm.complete_with_tools.call_args.args[2] == ()
                 assert [call.name for call in mcp.read.call_args.args[0]] == ["get_schedule"]
@@ -256,7 +256,7 @@ async def test_zone_revision_changed_while_routing_blocks_new_card(database, res
         assert await pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
         assert (
             await pool.fetchval("SELECT state FROM pending_reminders WHERE id=$1", previous.id)
-            == "pending"
+            == "cancelled"
         )
 
 

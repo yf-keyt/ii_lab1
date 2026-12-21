@@ -44,7 +44,7 @@ from app.model_output import validate_public_text
 from app.prompts import PROMPTS
 from app.reminder_time import zone_for
 from app.reminders import ReminderActions
-from app.request_time import calendar_days, mentions_time, schedule_hint
+from app.request_time import calendar_days, continuation_time, mentions_time, schedule_hint
 from app.routing import (
     cancellation,
     discussion,
@@ -147,20 +147,30 @@ class Agent:
         self.supervisor = supervisor
         self.traces = traces
 
-    async def respond(self, session: UserSession, owner: RequestOwner, text: str) -> AgentReply:
+    async def respond(
+        self,
+        session: UserSession,
+        owner: RequestOwner,
+        text: str,
+        *,
+        sent_at: datetime | None = None,
+    ) -> AgentReply:
+        received = sent_at or self.clock()
         if self.traces is None:
-            return await self._respond(session, owner, text)
+            return await self._respond(session, owner, text, received)
         async with self.traces.record(session.connection, owner.bot, owner.user) as root:
             try:
-                reply = await self._respond(session, owner, text)
+                reply = await self._respond(session, owner, text, received)
             except LLMError as exc:
                 root.fail(f"llm_{exc.kind}")
                 raise
             _trace_reply(root, reply)
             return reply
 
-    async def _respond(self, session: UserSession, owner: RequestOwner, text: str) -> AgentReply:
-        started, timer = self.clock(), time.monotonic()
+    async def _respond(
+        self, session: UserSession, owner: RequestOwner, text: str, started: datetime
+    ) -> AgentReply:
+        timer = time.monotonic()
         try:
             preferences = await session.preferences()
             if preferences.mode != "study":
@@ -214,6 +224,8 @@ class Agent:
         request = f"{state.pending.request}\n{text}" if state.pending else text
         if len(request) > 4096:
             raise InputTooLong
+        if state.pending and reminder_requested(request):
+            now = continuation_time(state.pending.request, text, state.pending.reference_at, now)
         if self.supervisor is None:
             return await self._route(session, owner, request, now, temperature, state=state)
         reply = await self._specialize(session, owner, request, now, temperature, state)
@@ -222,9 +234,10 @@ class Agent:
             "time_missing",
             "time_unclear",
             "ambiguous_local_time",
+            "nonexistent_local_time",
             "timezone_mismatch",
         } and requested_services(request):
-            await ask_again(session.connection, owner, state, request, reply.text)
+            await ask_again(session.connection, owner, state, request, reply.text, now)
             reply = replace(reply, clarification=True)
         elif state.pending and not reply.proposal and reply.decision.outcome != "unavailable":
             await forget(session.connection, owner, state.pending)

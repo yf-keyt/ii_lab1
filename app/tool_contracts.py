@@ -20,6 +20,7 @@ ErrorCode = Literal[
     "time_missing",
     "time_unclear",
     "ambiguous_local_time",
+    "nonexistent_local_time",
     "reminder_past",
     "confirmation_denied",
     "confirmation_expired",
@@ -41,13 +42,16 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "schedule_invalid_data": "Данные расписания некорректны.",
     "invalid_timezone": "Укажите зону IANA, например /timezone Europe/Moscow.",
     "timezone_required": "Сначала укажите часовой пояс командой /timezone.",
-    "timezone_mismatch": "Смещение не совпадает с часовым поясом. Уточните дату и время.",
+    "timezone_mismatch": "Смещение или часовой пояс не удалось подтвердить по настройке /timezone. "
+    "Укажите дату и время в сохранённой зоне или измените её и повторите запрос.",
     "timezone_changed": "Часовой пояс изменился. Повторите запрос с датой и временем.",
     "clarification_expired": "Уточнение больше не действует. Повторите запрос целиком.",
     "time_missing": "Во сколько напомнить?",
     "time_unclear": "Уточните дату и время напоминания, например 2030-10-12 19:00.",
-    "ambiguous_local_time": "Это местное время неоднозначно или отсутствует из-за перевода часов. "
-    "Укажите время с явным смещением.",
+    "ambiguous_local_time": "При переводе часов это время наступает дважды. "
+    "Укажите время с явным смещением от UTC.",
+    "nonexistent_local_time": "Из-за перевода часов такого местного времени нет. "
+    "Выберите другое время.",
     "reminder_past": "Время напоминания должно быть в будущем.",
     "confirmation_denied": "Это действие недоступно для подтверждения.",
     "confirmation_expired": "Срок подтверждения истёк. Подготовьте напоминание заново.",

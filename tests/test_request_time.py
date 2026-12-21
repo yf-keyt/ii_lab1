@@ -2,10 +2,74 @@ from datetime import datetime
 
 import pytest
 
-from app.request_time import checked_time, relative_days
+from app.request_time import checked_time, continuation_time, relative_days, time_evidence
 from app.tool_contracts import ToolDataError
 
 NOW = datetime.fromisoformat("2026-10-12T06:00:00Z")
+
+
+@pytest.mark.parametrize(
+    "label,zone",
+    [
+        ("UTC−03:30", "America/St_Johns"),
+        ("UTC+24:00", "UTC"),
+        ("UTC+03:60", "Europe/Moscow"),
+        ("UTC+03:123", "Europe/Moscow"),
+        ("МСК+2", "Europe/Moscow"),
+        ("по Екатеринбургу", "Europe/Moscow"),
+        ("по Екб", "Europe/Moscow"),
+        ("в часовом поясе Токио", "Europe/Moscow"),
+        ("время Лондона", "Europe/Moscow"),
+        ("GMT", "Europe/Berlin"),
+        ("America/New_York", "America/Chicago"),
+    ],
+)
+def test_unverified_zone_or_invalid_offset(label, zone):
+    with pytest.raises(ToolDataError) as error:
+        checked_time(f"Напомни завтра в 18:00 {label}", "2026-10-13T18:00", NOW, zone)
+    assert error.value.code == "timezone_mismatch"
+
+
+@pytest.mark.parametrize(
+    "label,zone",
+    [
+        ("UTC−02:30", "America/St_Johns"),
+        ("Etc/GMT+5", "Etc/GMT+5"),
+        ("GMT", "UTC"),
+        ("по Екатеринбургу", "Asia/Yekaterinburg"),
+        ("по Екб", "Asia/Yekaterinburg"),
+        ("по времени Екатеринбурга", "Asia/Yekaterinburg"),
+        ("UTC+05:45", "Asia/Kathmandu"),
+    ],
+)
+def test_explicit_zone_is_checked_at_requested_instant(label, zone):
+    when = "2026-10-13T18:00"
+    assert checked_time(f"Напомни завтра в 18:00 {label}", when, NOW, zone) == when
+
+
+def test_clarification_keeps_original_day_unless_reply_replaces_it():
+    first = datetime.fromisoformat("2026-12-31T23:59+03:00")
+    second = datetime.fromisoformat("2027-01-01T00:01+03:00")
+    original = "Напомни завтра в 18:00 по Екатеринбургу"
+    assert continuation_time(original, "в 16:00", first, second) == first
+    assert continuation_time(original, "послезавтра в 16:00", first, second) == second
+    assert continuation_time(original, "через час", first, second) == second
+    assert continuation_time("Напомни", "в 16:00", first, second) == second
+    assert continuation_time("Напомни через час", "отправить отчёт", first, second) == first
+    evidence = time_evidence(original, "в 16:00", first)
+    when = "2027-01-01T16:00"
+    assert checked_time(evidence, when, first, "Europe/Moscow") == when
+    assert time_evidence(original, "завтра в 19:00", second) == "завтра в 19:00"
+    with pytest.raises(ToolDataError):
+        time_evidence("Напомни сегодня или завтра в 18:00", "в 16:00", first)
+
+
+def test_offset_for_elapsed_time_is_checked_after_dst_transition():
+    start = datetime.fromisoformat("2026-03-29T00:30Z")
+    proposed = "2026-03-29T03:30"
+    assert checked_time("Через час UTC+2", proposed, start, "Europe/Berlin").endswith("+02:00")
+    with pytest.raises(ToolDataError):
+        checked_time("Через час UTC+1", proposed, start, "Europe/Berlin")
 
 
 @pytest.mark.parametrize(
@@ -76,7 +140,7 @@ def test_elapsed_utc_across_boundaries(start, interval, expected):
 @pytest.mark.parametrize(
     "when,zone,reason",
     [
-        ("2027-03-28T02:30", "Europe/Berlin", "ambiguous_local_time"),
+        ("2027-03-28T02:30", "Europe/Berlin", "nonexistent_local_time"),
         ("2027-10-31T02:30", "Europe/Berlin", "ambiguous_local_time"),
         ("2027-10-31T02:30", None, "timezone_required"),
     ],

@@ -62,6 +62,7 @@ async def test_timezone_commands_and_errors(harness):
     dispatch, actions, writer = harness
     actions.timezone_for.return_value = None
     assert (await dispatch("/timezone"))[0].text.startswith("Сначала укажите")
+    actions.set_timezone.return_value = False
     result = await dispatch("/timezone Europe/Moscow")
     actions.set_timezone.assert_awaited_once_with(41, "Europe/Moscow")
     assert re.fullmatch(r"Часовой пояс: Europe/Moscow\. Сейчас \d\d:\d\d\.", result[0].text)

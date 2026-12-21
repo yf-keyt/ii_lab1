@@ -24,6 +24,7 @@ MIGRATION_FILES = (
     "011_delivery.sql",
     "012_city_choices.sql",
     "013_delivery_timestamp.sql",
+    "014_clarification_time.sql",
 )
 
 # Versions 1–5 are common. Lab 2 later issued its own 6–8, with different SQL.
@@ -53,7 +54,7 @@ WITH required(tbl,kind,names) AS (VALUES
     ('assistant_turns','timestamptz','created_at'),
     ('agent_clarifications','bigint','bot_id owner_id update_id'),
     ('agent_clarifications','text','request question'),
-    ('agent_clarifications','timestamptz','expires_at'),
+    ('agent_clarifications','timestamptz','expires_at reference_at?'),
     ('pending_reminders','uuid','id'),
     ('pending_reminders','bigint','bot_id update_id owner_id'),
     ('pending_reminders','text','text timezone state proof_hash?'),

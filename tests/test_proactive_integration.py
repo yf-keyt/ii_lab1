@@ -52,13 +52,15 @@ class Telegram:
         self.dispatcher = Dispatcher()
         self.update_id = 0
 
-    async def send(self, value, *, actor=41, chat=9141, chat_type="private", callback=False):
+    async def send(
+        self, value, *, actor=41, chat=9141, chat_type="private", callback=False, sent_at=None
+    ):
         self.bot.session.reset_mock()
         self.update_id += 1
         user = User(id=actor, first_name="Synthetic", is_bot=False)
         message = Message(
             message_id=self.update_id,
-            date=datetime.now(UTC),
+            date=sent_at or datetime.now(UTC),
             chat=Chat(id=chat, type=chat_type),
             from_user=user,
             text=None if callback else value,

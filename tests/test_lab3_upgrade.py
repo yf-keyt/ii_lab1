@@ -56,12 +56,18 @@ async def install(pool, steps):
     )
 
 
-@pytest.mark.parametrize("version", [6, 7, 8, 9, 12])
+@pytest.mark.parametrize("version", [6, 7, 8, 9, 12, 13])
 async def test_two_upgrades_converge_without_losing_state(database, lab2, version):
     settings, *_ = database
     async with await create_pool(settings) as a, await create_pool(settings) as b:
         old_lab3 = version >= 9
         await install(a, migrate._load_migrations()[:version] if old_lab3 else lab2[:version])
+        if version == 13:
+            await a.execute(
+                """INSERT INTO agent_clarifications
+                   (bot_id,owner_id,update_id,request,question,expires_at)
+                   VALUES (1,42,12,'Напомни завтра','Когда?',now()+interval '2 minutes')"""
+            )
         if old_lab3:
             await a.execute(
                 """INSERT INTO notification_preferences
@@ -85,6 +91,13 @@ async def test_two_upgrades_converge_without_losing_state(database, lab2, versio
         ]
         assert before.items() <= {(r["checksum"], r["applied_at"]) for r in rows}
         assert await a.fetchval("SELECT text FROM reminders WHERE owner_id=42") == "задача"
+        if version == 13:
+            from app.agent_audit import RequestOwner
+            from app.clarifications import routing_state
+
+            state = await routing_state(a, RequestOwner(1, 42, 13))
+            assert state.pending is None
+            assert state.zone == "Europe/Moscow"
         assert await a.fetchval("SELECT user_text FROM assistant_turns") == "вопрос"
         assert await a.fetchval("SELECT location_ids FROM weather_choices WHERE slot=0") == [1, 2]
         assert await a.fetchval("SELECT count(*) FROM material_sections") > 0
