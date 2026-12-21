@@ -123,7 +123,7 @@ async def test_weather_results_over_stdio(tmp_path, weather_api):
             dict(OTHER_KAZAN, name="Санкт-Петербург", population=None),
             dict(OTHER_KAZAN, id=456, name="Санкт-Петербург", population=5000),
         ]
-        candidate = await client.call_tool("get_weather", {"city": "Питер"})
+        candidate = await client.call_tool("get_weather", {"city": "Санкт-Петербург"})
         assert candidate.structured_content["place"]["id"] == 456
         assert candidate.structured_content["alternatives"][0]["population"] is None
         assert state["requests"][-2][1]["name"] == "Санкт-Петербург"

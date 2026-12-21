@@ -85,8 +85,9 @@ async def deliver_direct(handler, event, data):
 
 
 INSERT = """
-    INSERT INTO delivery_jobs (bot_id,update_id,owner_id,message_id,body,callback_id)
-    VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(bot_id,update_id) DO NOTHING
+    INSERT INTO delivery_jobs
+        (bot_id,update_id,owner_id,message_id,body,callback_id,message_date,chat_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(bot_id,update_id) DO NOTHING
 """
 ACTIVE = "state NOT IN ('failed','done')"
 
@@ -109,6 +110,8 @@ def incoming(bot_id: int, update: Update):
         message.message_id,
         body,
         callback.id if callback else None,
+        message.date,
+        message.chat.id,
     )
 
 

@@ -24,6 +24,7 @@ from app.mcp_client import DiscoveryError
 )
 async def test_no_operational_replies_without_evidence(harness, down, query, claim):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "reject"}
     if down:
         agent.mcp.catalog.side_effect = DiscoveryError()
     agent.dialogue.client.complete_with_tools.return_value = text_reply("respond", claim)
@@ -40,6 +41,7 @@ async def test_no_operational_replies_without_evidence(harness, down, query, cla
 @pytest.mark.parametrize("action", ["respond", "clarify"])
 async def test_an_unsolicited_receipt_is_never_a_model_message(harness, action):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "reject"}
     agent.dialogue.client.complete_with_tools.return_value = text_reply(
         action, "**Напоминание** успешно создано. ID 777"
     )
@@ -50,6 +52,7 @@ async def test_an_unsolicited_receipt_is_never_a_model_message(harness, action):
 
 async def test_recovery_cannot_bypass_the_guard(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "reject"}
     agent.dialogue.client.complete_with_tools.side_effect = [
         Completion("Готово!", {}, "stop"),
         calls(ToolCall("x", "return_text_decision", {"action": "respond", "message": "Готово!"})),
@@ -88,6 +91,7 @@ async def test_ordinary_topics_still_work_offline(harness, query, answer):
 )
 async def test_no_invented_time(harness, text):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "missing_time"}
     agent.dialogue.client.complete_with_tools.return_value = calls(
         ToolCall("r", "add_reminder", {"text": "вернуть книгу", "remind_at": "2090-10-11T11:10"})
     )
@@ -98,10 +102,11 @@ async def test_no_invented_time(harness, text):
 
 async def test_schedule_today_uses_group_date_even_when_user_is_behind(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"dates": ["2026-10-12"]}
     agent.clock = lambda: datetime(2026, 10, 11, 22, 30, tzinfo=UTC)
     session.connection.fetchrow.return_value["timezone"] = "UTC"
     agent.dialogue.client.complete_with_tools.side_effect = [
-        calls(ToolCall("s", "get_schedule", {"date": "2026-10-11"})),
+        calls(ToolCall("s", "get_schedule", {"date": "2026-10-12"})),
         Completion('{"order":"original"}', {}, "stop"),
     ]
     agent.mcp.read.return_value = (schedule(),)
@@ -126,6 +131,7 @@ async def test_schedule_today_uses_group_date_even_when_user_is_behind(harness):
 )
 async def test_indirect_request_does_not_make_an_unsupported_result_valid(harness, query, claim):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "reject"}
     agent.dialogue.client.complete_with_tools.return_value = text_reply("respond", claim)
     reply = await agent.respond(session, OWNER, query)
     assert reply.decision.outcome != "ok" and claim not in reply.text
@@ -150,6 +156,7 @@ async def test_incidental_keywords_do_not_block_study(harness, query):
 
 async def test_cannot_read_the_wrong_tool_for_a_recognized_request(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"dates": []}
     agent.dialogue.client.complete_with_tools.return_value = calls(
         ToolCall("s", "get_schedule", {"date": "2026-10-12"})
     )
@@ -160,6 +167,7 @@ async def test_cannot_read_the_wrong_tool_for_a_recognized_request(harness):
 
 async def test_asking_for_text_preserves_an_explicit_time(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "subject"}
     agent.dialogue.client.complete_with_tools.return_value = text_reply(
         "clarify", "О чём напомнить?"
     )
@@ -169,6 +177,7 @@ async def test_asking_for_text_preserves_an_explicit_time(harness):
 
 async def test_negative_or_quoted_request_cannot_create_proposal(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"kind": "reject"}
     agent.dialogue.client.complete_with_tools.return_value = calls(
         ToolCall("r", "add_reminder", {"text": "проверить", "remind_at": "2026-10-13T19:00"})
     )
@@ -194,6 +203,7 @@ async def test_tool_answers_require_matching_place_and_zone(harness, target, cha
     from test_agent import SCHEDULE, WEATHER, weather
 
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"dates": ["2026-10-12"]}
     is_weather = target == "get_weather"
     model = agent.dialogue.client.complete_with_tools
     model.side_effect = [
@@ -216,7 +226,10 @@ async def test_actual_routing_prompt_and_followup_obey_input_budget(harness):
 
     agent, session = harness
     session.connection.fetchrow.return_value.update(
-        update_id=45, request="Напомни про отчёт", question="Во сколько?"
+        reference_at=agent.clock(),
+        update_id=45,
+        request="Напомни про отчёт",
+        question="Во сколько?",
     )
     text = "x" * (
         agent.dialogue.settings.history_max_tokens - estimate_tokens(PROMPTS["study"]) - 16
@@ -227,8 +240,15 @@ async def test_actual_routing_prompt_and_followup_obey_input_budget(harness):
 
 async def test_recover_followup_keeps_the_original_question(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.side_effect = [
+        {"action": "continue", "reference": "original"},
+        {"kind": "time"},
+    ]
     session.connection.fetchrow.return_value.update(
-        update_id=45, request="Напомни про отчёт", question="Во сколько?"
+        reference_at=agent.clock(),
+        update_id=45,
+        request="Напомни про отчёт",
+        question="Во сколько?",
     )
     model = agent.dialogue.client.complete_with_tools
     model.side_effect = [
@@ -244,13 +264,16 @@ async def test_recover_followup_keeps_the_original_question(harness):
 
 async def test_two_relative_schedule_days_cross_year_in_school_zone(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {
+        "dates": ["2026-12-31", "2027-01-01"]
+    }
     agent.clock = lambda: datetime(2026, 12, 30, 22, 10, tzinfo=UTC)
     session.connection.fetchrow.return_value["timezone"] = None
     agent.dialogue.client.complete_with_tools.side_effect = [
         calls(
             *(
                 ToolCall(str(i), "get_schedule", {"date": date})
-                for i, date in enumerate(("2026-12-30", "2026-12-31"))
+                for i, date in enumerate(("2026-12-31", "2027-01-01"))
             )
         ),
         Completion('{"order":"original"}', {}, "stop"),
@@ -277,7 +300,7 @@ async def test_two_relative_schedule_days_cross_year_in_school_zone(harness):
     ],
 )
 def test_subject_must_come_from_user_message(subject, accepted):
-    from app.routing import grounded_subject
+    from app.understanding import grounded_subject
 
     assert grounded_subject(subject, "Напомни проверить отчёт", "Заказать 0.5 кг") is accepted
 
@@ -286,6 +309,9 @@ async def test_relative_schedule_with_missing_call_asks_before_reading(harness):
     from test_agent import SCHEDULE
 
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {
+        "dates": ["2026-10-12", "2026-10-13"]
+    }
     agent.dialogue.client.complete_with_tools.return_value = calls(SCHEDULE)
     reply = await agent.respond(session, OWNER, "Расписание на сегодня и завтра")
     assert reply.decision.reason == "schedule_dates"

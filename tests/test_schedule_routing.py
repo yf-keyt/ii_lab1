@@ -20,6 +20,10 @@ LAYOUT = Completion('{"order":"original"}', {}, "stop")
 @pytest.mark.parametrize("first", [PROSE, CLARIFY])
 async def test_relative_schedule_can_still_be_selected_after_text(harness, first):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {
+        "kind": "schedule",
+        "date": "2026-10-18",
+    }
     llm = agent.dialogue.client.complete_with_tools
     llm.side_effect = [first, calls(SUNDAY), LAYOUT]
     result = schedule()
@@ -30,7 +34,8 @@ async def test_relative_schedule_can_still_be_selected_after_text(harness, first
     for call in (initial, retry):
         messages, _, offered = call.args
         assert messages[-1]["content"] == QUESTION
-        assert "2026-10-18" in messages[0]["content"]
+        if call == retry:
+            assert "2026-10-18" in messages[0]["content"]
         assert "Europe/Moscow" in messages[0]["content"]
         assert message_cost(messages) + field_cost(tool_options_for(offered)) <= (
             agent.dialogue.settings.history_max_tokens
@@ -57,6 +62,7 @@ async def test_relative_schedule_can_still_be_selected_after_text(harness, first
 )
 async def test_group_calendar_precedes_first_choice(harness, query, instant, expected):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {"dates": [expected]}
     agent.clock = lambda: datetime(*instant, tzinfo=UTC)
     session.connection.fetchrow.return_value["timezone"] = "America/New_York"
     llm = agent.dialogue.client.complete_with_tools
@@ -65,7 +71,8 @@ async def test_group_calendar_precedes_first_choice(harness, query, instant, exp
     result.structured_content["date"] = expected
     agent.mcp.read.return_value = (result,)
     reply = await agent.respond(session, OWNER, query)
-    assert expected in llm.await_args_list[0].args[0][0]["content"]
+    assert "Europe/Moscow" in llm.await_args_list[0].args[0][0]["content"]
+    assert query in agent.dialogue.client.structured_arguments.await_args.args[0][-1]["content"]
     assert expected in reply.text and llm.await_count == 2
 
 
@@ -107,6 +114,10 @@ async def test_no_second_choice_for_uncertain_or_unrelated_requests(harness, que
 )
 async def test_second_choice_is_bounded_and_fail_closed(harness, second):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {
+        "kind": "schedule",
+        "date": "2026-10-18",
+    }
     llm = agent.dialogue.client.complete_with_tools
     llm.side_effect = [CLARIFY, second]
     reply = await agent.respond(session, OWNER, QUESTION)
@@ -119,6 +130,10 @@ async def test_second_choice_is_bounded_and_fail_closed(harness, second):
 
 async def test_no_second_choice_without_discovery(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {
+        "kind": "schedule",
+        "date": "2026-10-18",
+    }
     agent.mcp.catalog.side_effect = DiscoveryError()
     llm = agent.dialogue.client.complete_with_tools
     llm.side_effect = [CLARIFY]
@@ -130,6 +145,10 @@ async def test_no_second_choice_without_discovery(harness):
 @pytest.mark.parametrize("kind", ["quota", "timeout", "invalid"])
 async def test_no_retry_after_transport_failure(harness, kind):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.return_value = {
+        "kind": "schedule",
+        "date": "2026-10-18",
+    }
     llm = agent.dialogue.client.complete_with_tools
     llm.side_effect = [PROSE, LLMError(kind)]
     with pytest.raises(LLMError, match=kind):
@@ -140,8 +159,15 @@ async def test_no_retry_after_transport_failure(harness, kind):
 
 async def test_retry_preserves_followup_and_rejects_mismatched_mcp_response(harness):
     agent, session = harness
+    agent.dialogue.client.structured_arguments.side_effect = [
+        {"action": "continue", "reference": "current"},
+        {"kind": "schedule", "date": "2026-10-18"},
+    ]
     session.connection.fetchrow.return_value.update(
-        update_id=45, request="Есть ли пары?", question="За какую дату показать расписание?"
+        reference_at=agent.clock(),
+        update_id=45,
+        request="Есть ли пары?",
+        question="За какую дату показать расписание?",
     )
     llm = agent.dialogue.client.complete_with_tools
     llm.side_effect = [PROSE, calls(SUNDAY)]

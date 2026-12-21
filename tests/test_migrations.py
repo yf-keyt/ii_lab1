@@ -62,7 +62,7 @@ async def test_adopt_lab1_v2_without_changing_users_or_history(database):
         async with repository.session(42) as user:
             assert await user.preferences() == Preferences("review", 1.0)
             assert await user.history() == [Turn("Код", "Пример")]
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 8
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 10
 
 
 async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(database, monkeypatch):
@@ -78,7 +78,7 @@ async def test_bad_migration_rolls_back_ddl_and_versions_and_can_be_retried(data
         assert await pool.fetchval("SELECT to_regclass('schema_migrations')") is None
         assert await pool.fetchval("SELECT to_regclass('assistant_users')") is None
         await repository.initialize()
-        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 8
+        assert await pool.fetchval("SELECT count(*) FROM schema_migrations") == 10
 
 
 async def test_unknown_legacy_version_and_invalid_ledger_refuse_startup(database):
@@ -137,7 +137,7 @@ async def test_upgrade_v3_preserves_timezone_and_existing_dialogue(database, mon
             """
         )
         await repository.initialize()
-        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 8
+        assert await pool.fetchval("SELECT max(version) FROM schema_migrations") == 10
         assert await pool.fetchval("SELECT timezone FROM assistant_users WHERE user_id = 41") == (
             "Europe/Berlin"
         )
@@ -232,3 +232,30 @@ async def test_upgrade_v7_preserves_old_buttons_and_allows_two_cards(database, m
         assert await pool.fetchval("SELECT slot FROM weather_choices") == 1
         with pytest.raises(asyncpg.CheckViolationError):
             await save_weather_choice(pool, owner, "Омск", [3], labels=[], slot=1)
+
+
+async def test_v8_queue_survives_without_replaying_undated_question(database, monkeypatch):
+    from app.agent_audit import RequestOwner
+    from app.clarifications import routing_state
+    from app.jobs import restore
+
+    settings, *_ = database
+    migrations = migrate._load_migrations()
+    async with await create_pool(settings) as pool:
+        repository = Repository(pool, settings)
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "_load_migrations", lambda: migrations[:8])
+            await repository.initialize()
+        await pool.execute("""
+            INSERT INTO assistant_users (user_id,timezone) VALUES (9,'Europe/Berlin');
+            INSERT INTO agent_clarifications(bot_id,owner_id,update_id,request,question,expires_at)
+            VALUES (1,9,2,'Напомни завтра','Во сколько?',now()+interval '1 minute');
+            INSERT INTO delivery_jobs(bot_id,owner_id,update_id,message_id,body)
+            VALUES (1,9,3,7,'в 19 часов')""")
+        await asyncio.gather(repository.initialize(), repository.initialize())
+        state = await routing_state(pool, RequestOwner(1, 9, 3))
+        assert not state.pending and state.zone == "Europe/Berlin"
+        row = await pool.fetchrow("SELECT * FROM delivery_jobs WHERE update_id=3")
+        message = restore(row).message
+        assert message.date == row["created"] and message.text == "в 19 часов"
+        assert message.chat.id == 9

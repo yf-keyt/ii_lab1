@@ -46,7 +46,7 @@ def restore(row):
     user = User(id=row["owner_id"], is_bot=False, first_name="User")
     message = Message(
         message_id=row["message_id"],
-        date=row["created"],
+        date=row["message_date"] or row["created"],
         chat=Chat(id=user.id, type="private"),
         from_user=user,
         text=None if row["callback_id"] else row["body"],

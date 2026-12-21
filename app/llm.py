@@ -158,6 +158,17 @@ class LLMClient:
             return result
         raise LLMError("invalid")
 
+    async def structured_arguments(self, messages: list[dict], tool: FunctionTool) -> dict:
+        """Only the response schema is exposed to the external model, without MCP rights."""
+        result = await self.complete_with_tools(messages, 0.0, (tool,), force_tool=tool.name)
+        if (
+            not isinstance(result, ToolCallCompletion)
+            or len(result.calls) != 1
+            or result.calls[0].name != tool.name
+        ):
+            raise LLMError("invalid")
+        return result.calls[0].arguments
+
     async def complete_with_tools(
         self,
         messages: list[dict[str, Any]],

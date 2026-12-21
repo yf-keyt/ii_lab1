@@ -41,6 +41,7 @@ async def live(database):
         bot = Bot(settings.bot_token)
         bot.session = AsyncMock()
         client = AsyncMock(spec=LLMClient)
+        client.structured_arguments.return_value = {"kind": "ordinary"}
         mcp = AsyncMock(spec=MCPTools)
         mcp.catalog.return_value = Catalog(TOOLS, ())
         dialogue = Dialogue(client, settings)
@@ -61,10 +62,10 @@ async def live(database):
 
         bot.session.side_effect = transport
 
-        async def send(value, update, user=41):
+        async def send(value, update, user=41, *, sent_at=None):
             message = Message(
                 message_id=update,
-                date=now,
+                date=sent_at or now,
                 chat=Chat(id=user, type="private"),
                 from_user=User(id=user, is_bot=False, first_name="Demo"),
                 text=value,
@@ -92,10 +93,24 @@ def reminder(when):
     return calls(ToolCall("q", "add_reminder", {"text": "проверить отчёт", "remind_at": when}))
 
 
+CONTINUE = {"action": "continue", "reference": "original"}
+ORDINARY = {"kind": "ordinary"}
+TIME = {"kind": "time"}
+MISSING = {"kind": "missing_time"}
+
+
 async def test_clarify_is_private_survives_failure_and_is_consumed(live):
     s = live
     await s.send("/timezone UTC", 1)
     day = (s.now + timedelta(days=1)).date()
+    s.client.structured_arguments.side_effect = [
+        TIME,
+        ORDINARY,
+        CONTINUE,
+        CONTINUE,
+        {"kind": "local", "local_time": f"{day}T19:00"},
+        ORDINARY,
+    ]
     s.llm.side_effect = [
         text_reply("clarify", "Во сколько?"),
         text_reply("respond", "Ответ"),
@@ -124,6 +139,7 @@ async def test_clarify_is_private_survives_failure_and_is_consumed(live):
 @pytest.mark.parametrize("restore", [False, True])
 async def test_zone_race_during_model_response_never_reschedules_or_replaces(live, restore):
     s = live
+    s.client.structured_arguments.side_effect = [{"kind": "duration", "elapsed_seconds": 7200}]
     await s.send("/timezone Europe/Moscow", 1)
     prior = await s.actions.prepare(s.bot.id, 99, 41, "первая", "2090-10-10T12:00")
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -147,7 +163,7 @@ async def test_zone_race_during_model_response_never_reschedules_or_replaces(liv
     assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
     assert (
         await s.pool.fetchval("SELECT state FROM pending_reminders WHERE id=$1", prior.id)
-        == "pending"
+        == "cancelled"
     )
     assert await s.pool.fetchval("SELECT count(*) FROM reminders") == 0
     assert (await last_decision(s.pool, s.bot.id, 41))["reason"] == "timezone_changed"
@@ -158,6 +174,11 @@ async def test_zone_race_during_model_response_never_reschedules_or_replaces(liv
 )
 async def test_abandoned_question_is_not_replayed(live, command):
     s = live
+    s.client.structured_arguments.side_effect = [
+        MISSING,
+        {"action": "cancel" if command == "отмена" else "new", "reference": "current"},
+        ORDINARY,
+    ]
     await s.send("/timezone UTC", 1)
     first = "Напомни вечером проверить отчёт"
     s.llm.return_value = reminder("2090-10-10T12:00")
@@ -174,6 +195,13 @@ async def test_abandoned_question_is_not_replayed(live, command):
 
 async def test_expiry_and_duplicate_do_not_revive_a_request(live):
     s = live
+    s.client.structured_arguments.side_effect = [
+        TIME,
+        TIME,
+        CONTINUE,
+        TIME,
+        {"kind": "missing_subject"},
+    ]
     await s.send("/timezone UTC", 1)
     first = "Напомни проверить отчёт"
     s.llm.return_value = text_reply("clarify", "Во сколько?")
@@ -194,6 +222,11 @@ async def test_expiry_and_duplicate_do_not_revive_a_request(live):
 
 async def test_timeout_while_generating_does_not_authorize_an_expired_followup(live):
     s = live
+    s.client.structured_arguments.side_effect = [
+        TIME,
+        CONTINUE,
+        {"kind": "local", "local_time": f"{(s.now + timedelta(days=1)).date()}T19:00"},
+    ]
     await s.send("/timezone UTC", 1)
     s.llm.return_value = text_reply("clarify", "Во сколько?")
     await s.send("Напомни завтра проверить отчёт", 2)
@@ -210,6 +243,7 @@ async def test_timeout_while_generating_does_not_authorize_an_expired_followup(l
 
 async def test_noop_zone_does_not_invalidate_and_duration_is_exact(live):
     s = live
+    s.client.structured_arguments.side_effect = [{"kind": "duration", "elapsed_seconds": 7200}]
     await s.send("/timezone Europe/Moscow", 1)
 
     async def same_zone(messages, *args, **kwargs):
@@ -227,6 +261,7 @@ async def test_noop_zone_does_not_invalidate_and_duration_is_exact(live):
 
 async def test_new_question_cannot_restore_context_after_concurrent_zone_change(live):
     s = live
+    s.client.structured_arguments.side_effect = [TIME]
     await s.send("/timezone UTC", 1)
 
     async def change(messages, *args, **kwargs):
@@ -241,6 +276,7 @@ async def test_new_question_cannot_restore_context_after_concurrent_zone_change(
 
 async def test_false_claim_is_neither_a_turn_nor_successful_audit(live):
     s = live
+    s.client.structured_arguments.side_effect = [{"kind": "reject"}]
     s.llm.return_value = text_reply("respond", "Напоминание создано.")
     reply = await s.send("Напомни завтра в 12:00 проверить отчёт", 1)
     assert not reply.reply_markup and "создано" not in reply.text
@@ -251,13 +287,18 @@ async def test_false_claim_is_neither_a_turn_nor_successful_audit(live):
 
 async def test_followup_can_correct_a_bad_model_date_and_user_clock(live):
     s = live
+    s.client.structured_arguments.side_effect = [
+        MISSING,
+        CONTINUE,
+        {"kind": "local", "local_time": "2090-10-13T18:00"},
+    ]
     await s.send("/timezone UTC", 1)
     s.llm.side_effect = [
         reminder("2090-10-12T10:00"),
         reminder("2090-10-13T18:00"),
     ]
     first = await s.send("Напомни 2090-10-12 в 25:00 проверить отчёт", 2)
-    assert not first.reply_markup and "Уточните" in first.text
+    assert not first.reply_markup and "Во сколько" in first.text
     corrected = await s.send("2090-10-13 18:00", 3)
     assert corrected.reply_markup and "2090-10-13" in corrected.text
     assert await s.pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
@@ -268,6 +309,11 @@ async def test_surviving_a_question_mark_and_bot_isolation(live):
     from app.clarifications import routing_state
 
     s = live
+    s.client.structured_arguments.side_effect = [
+        TIME,
+        CONTINUE,
+        {"kind": "local", "local_time": "2090-10-13T18:00"},
+    ]
     await s.send("/timezone UTC", 1)
     s.llm.side_effect = [
         text_reply("clarify", "Во сколько?"),
@@ -283,6 +329,11 @@ async def test_surviving_a_question_mark_and_bot_isolation(live):
 
 async def test_reminder_requires_the_actual_subject_and_uses_the_users_reply(live):
     s = live
+    s.client.structured_arguments.side_effect = [
+        {"kind": "missing_subject"},
+        CONTINUE,
+        {"kind": "local", "local_time": "2090-10-13T19:00"},
+    ]
     await s.send("/timezone UTC", 1)
     s.llm.side_effect = [
         reminder("2090-10-13T19:00"),
@@ -304,9 +355,34 @@ async def test_reminder_requires_the_actual_subject_and_uses_the_users_reply(liv
 
 async def test_expired_input_is_removed_on_next_request(live):
     s = live
+    s.client.structured_arguments.side_effect = [TIME, ORDINARY]
     s.llm.return_value = text_reply("clarify", "Во сколько?")
     await s.send("Напомни про доклад", 1)
     await s.pool.execute("UPDATE agent_clarifications SET expires_at=clock_timestamp()")
     s.llm.return_value = text_reply("respond", "Учебный ответ")
     await s.send("Что такое массив?", 2)
     assert await s.pool.fetchval("SELECT count(*) FROM agent_clarifications") == 0
+
+
+async def test_midnight_and_retry_of_interpretation_do_not_shift_the_day(live):
+    s = live
+    await s.send("/timezone UTC", 1)
+    first = datetime(2090, 10, 12, 23, 59, tzinfo=UTC)
+    second = first + timedelta(minutes=2)
+    s.llm.return_value = reminder("2090-10-13T18:00")
+    s.client.structured_arguments.side_effect = [
+        MISSING,
+        CONTINUE,
+        LLMError("timeout"),
+        CONTINUE,
+        {"kind": "local", "local_time": "2090-10-13T18:00"},
+    ]
+    await s.send("Напомни завтра проверить отчёт", 2, sent_at=first)
+    await s.send("В шесть вечера", 3, sent_at=second)
+    assert await s.pool.fetchval("SELECT reference_at FROM agent_clarifications") == first
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 0
+    msg = await s.send("В шесть вечера", 4, sent_at=second)
+    assert msg.reply_markup and "2090-10-13 18:00" in msg.text
+    assert "2090-10-12T23:59" in s.client.structured_arguments.await_args.args[0][-1]["content"]
+    assert await s.pool.fetchval("SELECT count(*) FROM pending_reminders") == 1
+    assert await s.pool.fetchval("SELECT count(*) FROM reminders") == 0

@@ -110,6 +110,19 @@ async def test_replay_archived_calls_against_new_policy_without_live_llm(archive
     proposed = tuple(
         ToolCall(str(n), c["name"], c["arguments"]) for n, c in enumerate(record["proposed_calls"])
     )
+    # The historical recording predates the independent semantic check.
+    # Replay model arguments, never the evaluator's expected values.
+    if proposed and proposed[0].name == "get_schedule":
+        llm.structured_arguments.return_value = {"dates": [c.arguments["date"] for c in proposed]}
+    elif proposed and proposed[0].name == "add_reminder":
+        llm.structured_arguments.return_value = {
+            "kind": "local",
+            "local_time": proposed[0].arguments["remind_at"],
+        }
+    else:
+        llm.structured_arguments.return_value = {
+            "kind": "question" if record["actual_action"] == "clarify" else "ordinary"
+        }
     if proposed:
         llm.complete_with_tools.side_effect = [
             ToolCallCompletion(proposed, None, {}),

@@ -11,7 +11,7 @@ from test_integration import database as database
 
 from app.context import build_context, estimate_tokens
 from app.health import HealthState, health_result
-from app.llm import Completion
+from app.llm import Completion, ToolCall
 from app.prompts import PROMPTS
 
 pytestmark = [
@@ -23,13 +23,18 @@ pytestmark = [
 async def test_duplicate_update_does_not_repeat_model_or_reads(live):
     s = live
     s.llm.side_effect = [
-        calls(SCHEDULE, SCHEDULE),
+        calls(SCHEDULE, ToolCall("day2", "get_schedule", {"date": "2026-10-13"})),
         Completion('{"order":"original"}', {}, "stop"),
     ] * 2
-    s.mcp.read.return_value = (schedule(), schedule())
-    assert (await s.send("Расписание 12 октября", 100)).text
-    duplicate = await s.send("Расписание 12 октября", 100)
+    s.client.structured_arguments.return_value = {"dates": ["2026-10-12", "2026-10-13"]}
+    second = schedule()
+    second.structured_content["date"] = "2026-10-13"
+    s.mcp.read.return_value = (schedule(), second)
+    assert (await s.send("Расписание 12 и 13 октября 2026 года", 100)).text
+    duplicate = await s.send("Расписание 12 и 13 октября 2026 года", 100)
     assert s.mcp.read.await_count == 1 and s.llm.await_count == 2
+    assert len(s.mcp.read.await_args.args[0]) == 2
+    s.client.structured_arguments.assert_awaited_once()
     assert duplicate is None
     assert await s.pool.fetchval("SELECT count(*) FROM agent_decisions") == 1
     assert await s.pool.fetchval("SELECT count(*) FROM assistant_turns") == 1
@@ -132,3 +137,13 @@ async def test_schema_drift_blocks_restart_and_readiness(live):
 
     with pytest.raises(MigrationError):
         await s.repo.initialize()
+
+
+async def test_two_proposals_for_one_day_cannot_trigger_repeated_read(live):
+    s = live
+    s.llm.return_value = calls(SCHEDULE, ToolCall("other", "get_schedule", SCHEDULE.arguments))
+    s.client.structured_arguments.return_value = {"dates": ["2026-10-12", "2026-10-12"]}
+    answer = await s.send("Расписание 12 октября", 100)
+    assert "Уточните даты" in answer.text
+    s.mcp.read.assert_not_awaited()
+    assert await s.pool.fetchval("SELECT count(*) FROM assistant_turns") == 0

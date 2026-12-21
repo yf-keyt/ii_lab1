@@ -1,11 +1,74 @@
+import json
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.request_time import checked_time, relative_days
+from app.config import Settings
+from app.dialogue import Dialogue
+from app.llm import LLMClient
 from app.tool_contracts import ToolDataError
+from app.understanding import ReminderMeaning, reminder_time, validated_time
+
+
+@pytest.fixture
+def model():
+    client = AsyncMock(spec=LLMClient)
+    return Dialogue(client, Settings(bot_token="synthetic", postgres_password="fake"))
+
 
 NOW = datetime.fromisoformat("2026-10-12T06:00:00Z")
+
+
+@pytest.mark.parametrize(
+    "label,zone",
+    [
+        ("UTC−03:30", "America/St_Johns"),
+        ("UTC+24:00", "UTC"),
+        ("UTC+03:60", "Europe/Moscow"),
+        ("UTC+03:123", "Europe/Moscow"),
+        ("МСК+2", "Europe/Moscow"),
+        ("по Екатеринбургу", "Europe/Moscow"),
+        ("по Екб", "Europe/Moscow"),
+        ("в часовом поясе Токио", "Europe/Moscow"),
+        ("время Лондона", "Europe/Moscow"),
+        ("GMT", "Europe/Berlin"),
+        ("America/New_York", "America/Chicago"),
+    ],
+)
+async def test_unverified_zone_or_invalid_offset(label, zone, model):
+    model.client.structured_arguments.return_value = {"kind": "conflict"}
+    text = f"Напомни завтра в 18:00 {label} дело"
+    with pytest.raises(ToolDataError) as error:
+        await reminder_time(model, text, "дело", "2026-10-13T18:00", NOW, zone)
+    assert error.value.code == "timezone_mismatch"
+    assert label in model.client.structured_arguments.call_args.args[0][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    "label,zone",
+    [
+        ("UTC−02:30", "America/St_Johns"),
+        ("Etc/GMT+5", "Etc/GMT+5"),
+        ("GMT", "UTC"),
+        ("по Екатеринбургу", "Asia/Yekaterinburg"),
+        ("по Екб", "Asia/Yekaterinburg"),
+        ("по времени Екатеринбурга", "Asia/Yekaterinburg"),
+        ("UTC+05:45", "Asia/Kathmandu"),
+    ],
+)
+async def test_explicit_zone_is_checked_at_requested_instant(label, zone, model):
+    when = "2026-10-13T18:00"
+    model.client.structured_arguments.return_value = {
+        "kind": "local",
+        "local_time": when,
+        "explicit_zone": zone,
+    }
+    assert (
+        await reminder_time(model, f"Напомни завтра в 18:00 {label} дело", "дело", when, NOW, zone)
+        == when
+    )
+    assert label in model.client.structured_arguments.call_args.args[0][-1]["content"]
 
 
 @pytest.mark.parametrize(
@@ -22,78 +85,49 @@ NOW = datetime.fromisoformat("2026-10-12T06:00:00Z")
         ("Напомни в ближайшую пятницу в 10:00", "2026-10-16T10:00"),
     ],
 )
-def test_local_time_evidence(request_text, proposed):
-    assert checked_time(request_text, proposed, NOW, "Europe/Moscow") == proposed
-
-
-@pytest.mark.parametrize(
-    "text,proposed,code",
-    [
-        ("Напомни завтра в 13:30", "2090-10-13T13:30", "time_unclear"),
-        ("Напомни завтра в 13:30", "2026-10-13T14:30", "time_unclear"),
-        ("Напомни на 15 октября", "2026-10-12T15:00", "time_missing"),
-        ("Напомни в пятницу в 11:00", "2026-10-12T11:00", "time_unclear"),
-        ("Напомни в 11:00 и 18:00", "2026-10-12T11:00", "time_unclear"),
-        ("Напомни сегодня и завтра в 11:00", "2026-10-12T11:00", "time_unclear"),
-        ("Напомни в 25:00", "2026-10-12T11:00", "time_unclear"),
-        ("Напомни в 09:00", "2026-10-12T09:00", "reminder_past"),
-        ("Напомни через 0 минут", "2026-10-12T11:00", "time_unclear"),
-        ("Напомни через час в 19:00", "2026-10-12T19:00", "time_unclear"),
-        ("Напомни через час 15 октября", "2026-10-12T19:00", "time_unclear"),
-        ("Напомни через два часа", "garbage timestamp", "invalid_arguments"),
-        ("Напомни через полчаса или через час", "2026-10-12T19:00", "time_unclear"),
-        ("Напомни в 2026-10-20T12:00", "2026-10-20T12:00+02:00", "timezone_mismatch"),
-    ],
-)
-def test_no_guessing(text, proposed, code):
-    with pytest.raises(ToolDataError) as err:
-        checked_time(text, proposed, NOW, "Europe/Moscow")
-    assert err.value.code == code
-
-
-@pytest.mark.parametrize(
-    "start,interval,expected",
-    [
-        ("2026-03-29T00:30:00Z", "через два часа", "2026-03-29T04:30:00+02:00"),
-        ("2026-10-25T00:30:00Z", "через час", "2026-10-25T02:30:00+01:00"),
-        ("2026-12-31T22:50:00Z", "через 10 минут", "2027-01-01T00:00:00+01:00"),
-        ("2026-12-31T22:50:00Z", "через 1 час 30 минут", "2027-01-01T01:20:00+01:00"),
-        ("2026-12-31T22:50:00Z", "через полчаса", "2027-01-01T00:20:00+01:00"),
-    ],
-)
-def test_elapsed_utc_across_boundaries(start, interval, expected):
+async def test_local_time_evidence(model, request_text, proposed):
+    model.client.structured_arguments.return_value = {"kind": "local", "local_time": proposed}
     assert (
-        checked_time(
-            "Напомни " + interval,
-            "2026-10-12T12:00",
-            datetime.fromisoformat(start),
-            "Europe/Berlin",
-        )
-        == expected
+        await reminder_time(model, request_text + " дело", "дело", proposed, NOW, "Europe/Moscow")
+        == proposed
+    )
+    assert (
+        request_text
+        in json.loads(model.client.structured_arguments.call_args.args[0][1]["content"])["request"]
     )
 
 
 @pytest.mark.parametrize(
-    "when,zone,reason",
+    "clock", ["2090-10-13T13:30", "2026-10-13T14:30", "2026-10-12T11:00", "2026-10-12T18:00"]
+)
+def test_disagreement_between_calls(clock):
+    with pytest.raises(ToolDataError) as error:
+        validated_time(
+            ReminderMeaning(kind="local", local_time="2026-10-13T13:30"),
+            clock,
+            NOW,
+            "Europe/Moscow",
+        )
+    assert error.value.code == "time_unclear"
+
+
+@pytest.mark.parametrize(
+    "when,code",
     [
-        ("2027-03-28T02:30", "Europe/Berlin", "ambiguous_local_time"),
-        ("2027-10-31T02:30", "Europe/Berlin", "ambiguous_local_time"),
-        ("2027-10-31T02:30", None, "timezone_required"),
+        ("2026-10-12T09:00", "reminder_past"),
+        ("2026-10-11T09:00", "reminder_past"),
+        ("2026-10-12T25:00", "invalid_arguments"),
+        ("2026-10-13T18:00+02:00", "timezone_mismatch"),
+        ("2026-10-13T18:00+24:00", "invalid_arguments"),
+        ("2026-10-12T19:00+03:60", "invalid_arguments"),
+        ("2026-10-12T19:00+03:00:00", "invalid_arguments"),
+        ("2026-10-12X19:00", "invalid_arguments"),
+        ("20261012T19:00", "invalid_arguments"),
+        ("2026-10-12T19:00:00.1234567", "invalid_arguments"),
+        ("garbage timestamp", "invalid_arguments"),
     ],
 )
-def test_require_zone_and_unambiguous_wall_time(when, zone, reason):
-    with pytest.raises(ToolDataError) as exc:
-        checked_time("Напомни " + when, when, NOW, zone)
-    assert exc.value.code == reason
-
-
-def test_boundaries_and_explicit_offset_without_configured_zone():
-    future = "2026-12-31T23:10:00+04:00"
-    assert checked_time("Напомни " + future, future, NOW, None) == future
-    today = datetime(2026, 12, 31).date()
-    assert [d.isoformat() for d in relative_days("сегодня и завтра", today)] == [
-        "2026-12-31",
-        "2027-01-01",
-    ]
-    with pytest.raises(ToolDataError, match="часовой пояс"):
-        checked_time("Через час напомни", future, NOW, None)
+def test_bad_clock(when, code):
+    with pytest.raises(ToolDataError) as error:
+        validated_time(ReminderMeaning(kind="local", local_time=when), when, NOW, "Europe/Moscow")
+    assert error.value.code == code

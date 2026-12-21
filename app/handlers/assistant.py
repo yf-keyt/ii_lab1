@@ -106,7 +106,7 @@ def create_router(repository: Repository, dialogue: Dialogue, agent: Agent | Non
         ):
             if agent:
                 owner = RequestOwner(message.bot.id, message.from_user.id, event_update.update_id)
-                result = await agent.respond(session, owner, request)
+                result = await agent.respond(session, owner, request, sent_at=message.date)
                 if work and work.health:
                     if result.decision.reason in {"mcp_unavailable", "mcp_invalid_result"}:
                         work.health.mcp.record("unavailable")

@@ -66,15 +66,18 @@ def create_reminder_router(
     @router.message(Command("timezone"))
     async def timezone_command(message: Message, command: CommandObject) -> Reply:
         name = (command.args or "").strip()
+        cancelled = False
         try:
             if name:
-                await actions.set_timezone(message.from_user.id, name)
+                cancelled = await actions.set_timezone(message.from_user.id, name)
             else:
                 name = await actions.timezone_for(message.from_user.id)
             reply = ERROR_MESSAGES["timezone_required"]
             if name:
                 local_now = datetime.now(UTC).astimezone(zone_for(name))
                 reply = f"Часовой пояс: {name}. Сейчас {local_now:%H:%M}."
+                if cancelled:
+                    reply += "\nПрежняя карточка отменена. Задайте напоминание заново."
         except ToolDataError as exc:
             reply = str(exc)
         except DB_ERRORS:

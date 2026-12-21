@@ -1,6 +1,7 @@
 """Private, expiring follow-up context. It never grants permission to write."""
 
 from dataclasses import dataclass
+from datetime import datetime
 
 import asyncpg
 
@@ -13,6 +14,7 @@ class FollowUp:
     update: int
     request: str
     question: str
+    reference_at: datetime
 
 
 @dataclass(frozen=True)
@@ -46,10 +48,11 @@ async def routing_state(conn: asyncpg.Connection, owner: RequestOwner) -> Routin
                DELETE FROM agent_clarifications
                WHERE bot_id=$1 AND owner_id=$2 AND expires_at <= statement_timestamp()
            )
-           SELECT u.timezone, u.timezone_revision, c.update_id, c.request, c.question
+           SELECT u.timezone, u.timezone_revision, c.update_id, c.request, c.question,
+                  c.reference_at
            FROM assistant_users u LEFT JOIN agent_clarifications c
              ON c.owner_id=u.user_id AND c.bot_id=$1 AND c.update_id<>$3
-               AND c.expires_at > statement_timestamp()
+               AND c.expires_at > statement_timestamp() AND c.reference_at IS NOT NULL
            WHERE u.user_id=$2""",
         owner.bot,
         owner.user,
@@ -57,22 +60,28 @@ async def routing_state(conn: asyncpg.Connection, owner: RequestOwner) -> Routin
     )
     pending = None
     if row["update_id"] is not None:
-        pending = FollowUp(row["update_id"], row["request"], row["question"])
+        pending = FollowUp(row["update_id"], row["request"], row["question"], row["reference_at"])
     return RoutingState(row["timezone"], row["timezone_revision"], pending)
 
 
 async def ask_again(
-    conn: asyncpg.Connection, owner: RequestOwner, state: RoutingState, request: str, question: str
+    conn: asyncpg.Connection,
+    owner: RequestOwner,
+    state: RoutingState,
+    request: str,
+    question: str,
+    reference_at: datetime,
 ) -> None:
     async with conn.transaction():
         await state.verify_locked(conn, owner.bot, owner.user)
         await conn.execute(
             """INSERT INTO agent_clarifications
-                 (bot_id,owner_id,update_id,request,question,expires_at)
-               VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '5 minutes')
+                 (bot_id,owner_id,update_id,request,question,reference_at,expires_at)
+               VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '5 minutes')
                ON CONFLICT (bot_id,owner_id) DO UPDATE SET
+                 reference_at=EXCLUDED.reference_at,
                  update_id=EXCLUDED.update_id, request=EXCLUDED.request, question=EXCLUDED.question,
-                 expires_at=CASE WHEN $6 THEN agent_clarifications.expires_at
+                 expires_at=CASE WHEN $7 THEN agent_clarifications.expires_at
                                  ELSE EXCLUDED.expires_at END
                  WHERE agent_clarifications.update_id<>EXCLUDED.update_id""",
             owner.bot,
@@ -80,6 +89,7 @@ async def ask_again(
             owner.update,
             request,
             question,
+            reference_at,
             state.pending is not None,
         )
 

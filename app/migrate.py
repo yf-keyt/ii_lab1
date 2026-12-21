@@ -17,10 +17,12 @@ MIGRATION_FILES = (
     "006_clarifications.sql",
     "007_delivery.sql",
     "008_city_choices.sql",
+    "009_delivery_timestamp.sql",
+    "010_clarification_time.sql",
 )
 
 # Static schema contract shared by startup and readiness. A '?' denotes a nullable column.
-SCHEMA_CHECK = """
+SCHEMA_CHECK = f"""
 WITH required(tbl,kind,names) AS (VALUES
     ('assistant_users','bigint','user_id timezone_revision'),
     ('assistant_users','numeric(2,1)','temperature'),
@@ -30,7 +32,7 @@ WITH required(tbl,kind,names) AS (VALUES
     ('assistant_turns','timestamptz','created_at'),
     ('agent_clarifications','bigint','bot_id owner_id update_id'),
     ('agent_clarifications','text','request question'),
-    ('agent_clarifications','timestamptz','expires_at'),
+    ('agent_clarifications','timestamptz','expires_at reference_at?'),
     ('pending_reminders','uuid','id'),
     ('pending_reminders','bigint','bot_id update_id owner_id'),
     ('pending_reminders','text','text timezone state proof_hash?'),
@@ -55,10 +57,11 @@ WITH required(tbl,kind,names) AS (VALUES
     ('delivery_jobs','text','body? callback_id? state'),
     ('delivery_jobs','integer','part attempts'),
     ('delivery_jobs','jsonb','payload?'),
-    ('delivery_jobs','timestamptz','due created')
+    ('delivery_jobs','timestamptz','due created message_date?'),
+    ('delivery_jobs','bigint','chat_id?')
 )
 SELECT (SELECT array_agg(version ORDER BY version) FROM schema_migrations)
-    = ARRAY[1,2,3,4,5,6,7,8]
+    = ARRAY(SELECT generate_series(1,{len(MIGRATION_FILES)}))
 AND NOT EXISTS (
     SELECT FROM required CROSS JOIN LATERAL unnest(string_to_array(names,' ')) AS cols(col)
     WHERE NOT EXISTS (

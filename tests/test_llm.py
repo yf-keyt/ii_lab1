@@ -24,7 +24,8 @@ async def endpoint(unused_tcp_port):
         state["requests"].append((request.headers.get("Authorization"), await request.json()))
         if state["delay"]:
             await asyncio.sleep(state["delay"])
-        return web.json_response(state["body"], status=state["status"])
+        body = state["responses"].pop(0) if state.get("responses") else state["body"]
+        return web.json_response(body, status=state["status"])
 
     app = web.Application()
     app.router.add_post("/v1/chat/completions", handler)

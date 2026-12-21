@@ -33,11 +33,22 @@ from app.weather import Weather, WeatherQuery
         "spb",
     ],
 )
-async def test_alias_used_for_query_and_match(weather_api, spelling):
+async def test_alias_used_for_query_and_match(weather_api, spelling, harness):
     state, session = weather_api
     state["geo"]["results"] = [dict(KAZAN, name="Санкт-Петербург")]
-    value = await Weather(session).for_city(WeatherQuery(city=spelling + ", RU"))
-    assert value.status == "ok" and value.place.matches(spelling + ", RU")
+    agent, chat = harness
+    llm = agent.dialogue.client.complete_with_tools
+    llm.return_value = calls(ToolCall("w", "get_weather", {"city": "Санкт-Петербург, RU"}))
+
+    async def read(requests):
+        value = await Weather(session).for_city(WeatherQuery.model_validate(requests[0].arguments))
+        assert value.status == "ok" and value.place.matches("Санкт-Петербург, RU")
+        return (result(value.model_dump(mode="json")),)
+
+    agent.mcp.read.side_effect = read
+    await agent.respond(chat, OWNER, f"Погода {spelling}, RU")
+    assert spelling in llm.await_args_list[0].args[0][-1]["content"]
+    assert WeatherQuery(city=spelling).city == spelling
     assert state["requests"][0][1]["name"] == "Санкт-Петербург"
     assert state["requests"][0][1]["countryCode"] == "RU"
     assert WeatherQuery(city="Питерка").city == "Питерка"

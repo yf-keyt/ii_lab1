@@ -94,6 +94,7 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(
             case = archived_schedule["cases"]["schedule_3"]
             (proposal,) = case["proposed_calls"]
             agent.clock = lambda: datetime.fromisoformat(archived_schedule["conditions"]["now"])
+            client.structured_arguments.return_value = {"kind": "schedule", "date": "2026-10-18"}
             client.complete_with_tools.side_effect = [
                 Completion("Вероятно, занятий не будет.", {}, "stop"),
                 ToolCallCompletion((ToolCall("sun", **proposal),), None, {}),
@@ -113,6 +114,7 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(
             assert "get_schedule" in tools and "(чтение)" in tools
             assert "add_reminder" in tools and "нужно подтверждение" in tools
 
+            client.structured_arguments.return_value = {"dates": ["2026-10-12"]}
             client.complete_with_tools.side_effect = [
                 ToolCallCompletion(
                     (ToolCall("week1", "get_schedule", {"date": "2026-10-12"}),), None, {}
@@ -133,6 +135,10 @@ async def test_telegram_route_tools_and_why_use_real_stdio_and_private_audit(
 
             await send("/timezone UTC")
             future = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0, tzinfo=None)
+            client.structured_arguments.return_value = {
+                "kind": "local",
+                "local_time": future.isoformat(),
+            }
             client.complete_with_tools.side_effect = [
                 ToolCallCompletion(
                     (

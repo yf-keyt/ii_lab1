@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
@@ -32,58 +31,11 @@ def _comparison(value: str | None) -> str:
     return " ".join(unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е").split())
 
 
-CITY_ALIASES = {
-    alias: canonical
-    for canonical, aliases in {
-        "Санкт-Петербург": (
-            "спб",
-            "с.п.б.",
-            "с.п.б",
-            "с-пб",
-            "spb",
-            "питер",
-            "питере",
-            "питера",
-            "петербург",
-            "петербурге",
-            "петербурга",
-            "санкт петербург",
-            "санкт петербурге",
-            "санкт-петербург",
-            "санкт-петербурге",
-            "санкт-петербурга",
-            "ленинград",
-        ),
-        "Москва": ("мск", "москве", "москвы"),
-        "Екатеринбург": ("екб", "екат", "екатеринбурге"),
-        "Новосибирск": ("нск", "новосиб", "новосибе", "новосибирске"),
-        "Нижний Новгород": ("нн", "нижнем новгороде"),
-        "Ростов-на-Дону": ("рнд", "ростов на дону", "ростове-на-дону"),
-        "Краснодар": ("крд", "краснодаре"),
-        "Владивосток": ("владик", "владике", "владивостоке"),
-    }.items()
-    for alias in aliases
-}
-
-
-def canonical_city(value: str) -> str:
-    name, *parts = (part.strip() for part in value.split(","))
-    key = _comparison(name).replace("‑", "-").replace("‐", "-")
-    if not parts or _comparison(parts[0]) in {"россия", "ru", "рф", "russia"}:
-        name = CITY_ALIASES.get(key, name)
-        if parts and _comparison(parts[0]) in {"рф", "russia"}:
-            parts[0] = "RU"
-    return ", ".join([name, *parts])
-
-
 def _check_city_parts(value: str) -> str:
     parts = value.split(",")
     if len(parts) > 3 or any(not part.strip() for part in parts) or not value.isprintable():
         raise ValueError("Expected city[, country[, region]]")
-    normalized = canonical_city(value)
-    if len(normalized) > 100:
-        raise ValueError("City too long")
-    return normalized
+    return ", ".join(part.strip() for part in parts)
 
 
 class WeatherQuery(ToolModel):
@@ -122,7 +74,7 @@ class PlaceSummary(ToolModel):
     longitude: FiniteFloat | None = Field(default=None, ge=-180, le=180)
 
     def matches(self, city: str, *, partial: bool = False) -> bool:
-        name, *qualifiers = [_comparison(part) for part in canonical_city(city).split(",")]
+        name, *qualifiers = [_comparison(part) for part in city.split(",")]
         country, region = (qualifiers + ["", ""])[:2]
         return (
             name_match(self.name, name) >= (1 if partial else 2)
@@ -135,7 +87,7 @@ class PlaceSummary(ToolModel):
 
 
 def name_parts(name: str) -> str:
-    return " ".join(re.split(r"[\s‐‑–—-]+", _comparison(name)))
+    return " ".join("".join(" " if c in "‐‑–—-" else c for c in _comparison(name)).split())
 
 
 def name_match(name: str, query: str) -> int:
@@ -293,9 +245,15 @@ class Weather:
     async def resolve(self, query: WeatherQuery, *, selected_id: int | None = None) -> list[Place]:
         city, *qualifiers = (part.strip() for part in query.city.split(","))
         country, region = (qualifiers + ["", ""])[:2]
-        country_code = country.upper() if re.fullmatch(r"[a-zA-Z]{2}", country) else None
+        country_code = (
+            country.upper()
+            if len(country) == 2 and country.isascii() and country.isalpha()
+            else None
+        )
         localized_hint = region or (country if country_code is None else "") or city
-        language = "ru" if re.search(r"[А-Яа-яЁё]", localized_hint) else "en"
+        language = (
+            "ru" if any("CYRILLIC" in unicodedata.name(c, "") for c in localized_hint) else "en"
+        )
         params = {"name": city, "count": MAX_PLACES, "language": language}
         if country_code is not None:
             params["countryCode"] = country_code

@@ -1,6 +1,5 @@
 """Подготовка, подтверждение и атомарная запись напоминаний."""
 
-import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
@@ -48,7 +47,8 @@ class ReminderActions:
             "SELECT timezone FROM assistant_users WHERE user_id = $1", owner_id
         )
 
-    async def set_timezone(self, owner_id: int, zone_name: str) -> None:
+    async def set_timezone(self, owner_id: int, zone_name: str) -> bool:
+        """Return whether a change revoked any still-unconfirmed cards."""
         zone = zone_for(zone_name)
         async with self.pool.acquire(timeout=5) as conn, conn.transaction():
             changed = await conn.fetchval(
@@ -62,8 +62,17 @@ class ReminderActions:
                 owner_id,
                 zone.key,
             )
-            if changed is not None:
-                await conn.execute("DELETE FROM agent_clarifications WHERE owner_id=$1", owner_id)
+            if changed is None:
+                return False
+            await conn.execute("DELETE FROM agent_clarifications WHERE owner_id=$1", owner_id)
+            # decide() locks the same proposal row. If confirmation wins, its
+            # exact instant is binding, even while the MCP write is in flight.
+            cancelled = await conn.fetchval(
+                """UPDATE pending_reminders SET state='cancelled'
+                   WHERE owner_id=$1 AND state='pending' RETURNING true""",
+                owner_id,
+            )
+            return bool(cancelled)
 
     async def prepare(
         self, bot_id: int, update_id: int, owner_id: int, text: str, requested_at: str
@@ -220,7 +229,11 @@ def proof_from_metadata(metadata: dict | None) -> tuple[UUID, str]:
     try:
         action = UUID(metadata["itmo.reminder/action"])
         proof = metadata["itmo.reminder/proof"]
-        if not isinstance(proof, str) or not re.fullmatch(r"[a-f0-9]{64}", proof):
+        if (
+            not isinstance(proof, str)
+            or len(proof) != 64
+            or any(c not in "0123456789abcdef" for c in proof)
+        ):
             raise ValueError
     except (AttributeError, TypeError, ValueError):
         raise ToolDataError("confirmation_denied") from None

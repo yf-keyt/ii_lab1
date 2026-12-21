@@ -238,6 +238,7 @@ async def test_retry_expired_action_never_reissues_stale_question_or_button(live
             await work.run(s.bot, offer)
         await s.pool.execute("UPDATE weather_choices SET expires_at=now()")
     else:
+        s.client.structured_arguments.return_value = {"kind": "weather"}
         s.llm.return_value = text_reply("clarify", "Какой город?")
         await q.ingest([event(2, "Какая погода?")])
         await q.process(41)
@@ -262,11 +263,16 @@ async def test_application_poll_delivery_health_and_single_poller(
     from aiogram.client.session.aiohttp import AiohttpSession
     from aiogram.methods import GetMe, GetUpdates, GetWebhookInfo, SendChatAction
     from aiohttp import ClientSession
+    from test_llm import tool_call, tool_response
 
     from app import __main__ as application
     from app.config import ConfigError
 
     api, client = endpoint
+    api["responses"] = [
+        api["body"],
+        tool_response([tool_call('{"kind":"ordinary"}', name="interpret_request")]),
+    ]
     unused_tcp_port = unused_tcp_port_factory()
     api["body"]["choices"][0]["message"]["content"] = text_reply("respond", "Ответ").text
     settings = replace(
@@ -316,7 +322,8 @@ async def test_application_poll_delivery_health_and_single_poller(
                         assert response.status == 200
         assert messages[0] == "Ответ"
         assert requests == [None, 10]
-        assert len(api["requests"]) == 1
+        assert len(api["requests"]) == 2
+        assert api["requests"][1][1]["tool_choice"]["function"]["name"] == "interpret_request"
     finally:
         stop.set()
         async with asyncio.timeout(6):
